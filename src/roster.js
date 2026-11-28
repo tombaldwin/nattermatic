@@ -19,7 +19,7 @@
 // of that with one record: see replay.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey } from './crypto.js'
+import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, sha256 } from './crypto.js'
 import { fingerprint, certDer } from './cert.js'
 import { normHost, machineName, writeAtomic } from './config.js'
 
@@ -126,6 +126,10 @@ export class Roster {
     this.records = []
     /** @type {Set<string>} ids of the records held (see recId) */
     this.ids = new Set()
+    /** @type {Set<string> | null} the ids the cached digest is of (replay makes a new set when anything changes) */
+    this.digestOf = null
+    /** @type {string} */
+    this.digestIs = ''
     /** @type {Set<string>} records whose signature checked out (see recKey) */
     this.verified = new Set()
     /** @type {Set<string>} records whose signature didn't: that can't change, so they aren't checked twice */
@@ -169,6 +173,15 @@ export class Roster {
   /** Discovery keys that open this node's gate: the current one, and ones replaced recently. */
   gateDks(now = Date.now()) {
     return this.dks.filter((_, i) => i === this.dks.length - 1 || this.dkAt[i + 1] > now - DK_GRACE_MS)
+  }
+
+  /**
+   * A short hash of the records held (their ids, sorted). Two nodes holding the same records give the
+   * same digest, so a hello can carry it instead of the roster (see helloTo in peers.js).
+   */
+  digest() {
+    if (this.digestOf !== this.ids) { this.digestOf = this.ids; this.digestIs = sha256([...this.ids].sort().join(',')).slice(0, 22) }
+    return /** @type {string} */ (this.digestIs)
   }
 
   /** Discovery keys to tag a connection to another member with (gateTags takes the newest and the oldest): the ones in grace with time to spare. */

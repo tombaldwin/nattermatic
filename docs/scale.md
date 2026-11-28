@@ -33,6 +33,7 @@ finding (`thresholds` in the JSON, listed in the summary), not a crash: the run 
 | `--churn-sec`, `--churn-msgs` | 20, 2 | how long a fifth of the machines stay off, and messages each live session sends them meanwhile |
 | `--remove` | 5% | machines the founder removes |
 | `--keep` | | leave the temp homes behind for a look |
+| `--legacy dir`, `--legacy-every k` | , 2 | every k-th node (never the founder) runs the checkout in `dir` instead: a mixed-version network |
 
 On `--seeds`: the code gives a node its knowledge of members only through roster records, and a
 node greets only members it knows (`knownPeers` in src/peers.js), so a partial roster is exactly
@@ -107,6 +108,42 @@ arrive, and one from a member must.
 - Leases with many waiters: a release notifies every waiter (a message each), and all re-claim at
   once; one wins. At N=100 (101 sessions, 10 names, 30 s) 41 sessions never got a lease.
 - Removals in a burst of four or more: see above.
+
+## Roster digests (after 0.4.6)
+
+The first runs showed gossip growing as N³ across the network, because every hello carried the whole
+roster both ways. Hellos now carry a digest instead (`helloTo`, `helloReply` and `Roster.digest` in
+src/peers.js and src/roster.js):
+
+- **The digest** is a hash of the sorted ids of the records a node holds (22 characters). Two nodes
+  holding the same records give the same digest, whatever order they arrived in.
+- **A hello in a round**, to a member whose node has sent a digest before (in a hello or a reply),
+  carries our digest, the records we have taken in since we last found it holding the same as us
+  (an add or removal made or heard since: usually none, at most 200, beyond which the whole roster
+  goes), and our addresses only if they changed since we last sent them to it (or an hour has
+  passed).
+- **The answer** merges what came, then compares digests. Equal: it sends its digest and nothing
+  else, and both note that they are in step. Different: it sends its whole roster, and the greeter,
+  having merged it, sends back exactly the records it lacked, in a second hello.
+- **Compatibility.** A first hello to any member, and every hello to one that has not sent a digest,
+  is the full 0.4.x hello with a `digest` field added, which 0.4.x ignores. A hello with no digest
+  (from 0.4.x) is answered with the whole roster and no digest, as 0.4.x expects. A member that stops
+  sending digests (downgraded) is sent full hellos again from its next answer on; one that refuses a
+  digest-only hello with 403 (it has forgotten us) is sent the full hello at once.
+- **What stays the same.** Every member is still greeted every round, so a hello still tells each
+  machine that the other is up, and its version, and wakes anything queued for it. Rosters
+  converge the same way, since records still cross whenever two nodes differ.
+
+The cost is now O(1) per hello in steady state, so O(N²) small hellos per round across the network
+(each a TLS connection, a few KB on the wire, nearly all of it the handshake). Per change, each node
+that hears of it late does one whole-roster exchange, so about N rosters cross the network per
+change rather than N² per round. Sending a delta both ways on a mismatch (the one greeted would need
+to know what the greeter holds) is left for later.
+
+Tested against 0.4.x: `test/unit/hello-digest.test.js` runs the hello code against a server
+answering as 0.4.6 does, and the harness runs mixed networks (`--legacy` with a checkout of
+0.4.6-equivalent code, every second node), from partial rosters (`--seeds 3`), through fanout, mesh
+and a removal burst.
 
 ## Traffic counters
 

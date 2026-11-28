@@ -39,7 +39,7 @@ async function member(answer, { gate = true } = {}) {
   const noop = { run: () => ({ changes: 0 }), get: () => undefined, all: () => [] }
   const peers = createPeers(/** @type {any} */ ({
     cfg: { host: 'a.test', port: 7777, routes: { [B.host]: `127.0.0.1:${port}` }, peers: [] }, me: newIdentity(),
-    roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], tagDks: () => [], records: [] },
+    roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], tagDks: () => [], digest: () => '', records: [] },
     q: new Proxy({}, { get: () => noop }), peerRow: () => undefined, allPeers: () => [], now: () => Date.now(),
     log: (/** @type {unknown[]} */ ...a) => logs.push(a.join(' ')),
     isSelf: (/** @type {string} */ h) => h === 'a.test', member: (/** @type {string} */ h) => h === B.host ? B : undefined,

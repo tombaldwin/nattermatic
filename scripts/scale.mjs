@@ -39,7 +39,7 @@ function parseArgs(argv) {
   const o = {
     n: 10, scenarios: ['steady', 'fanout', 'mesh'], out: '', seeds: 0, portBase: 20000, batch: 10, sessions: 1,
     steadyMin: 5, meshSec: 60, meshRate: 0.2, churnSec: 20, churnMsgs: 2, leaseSec: 30, leaseNames: 10, removeN: 0,
-    convergeMaxMin: 5, keep: false, healthSec: 90,
+    convergeMaxMin: 5, keep: false, healthSec: 90, legacy: '', legacyEvery: 2,
   }
   const words = []
   for (let i = 0; i < argv.length; i++) {
@@ -66,11 +66,15 @@ function parseArgs(argv) {
       case 'converge-max-min': o.convergeMaxMin = num(); break
       case 'health-sec': o.healthSec = num(); break
       case 'keep': o.keep = true; break
+      case 'legacy': i++; o.legacy = path.resolve(v); break
+      case 'legacy-every': o.legacyEvery = num(); break
       default: throw new Error(`unknown option --${k}`)
     }
   }
   for (const s of o.scenarios) if (!ALL.includes(s)) throw new Error(`unknown scenario ${s} (one of ${ALL.join(', ')})`)
   if (o.n < 2) throw new Error('--n must be at least 2')
+  if (o.legacy && !fs.existsSync(path.join(o.legacy, 'bin', 'natter.js'))) throw new Error(`--legacy ${o.legacy}: no bin/natter.js there`)
+  if (o.legacy && o.legacyEvery < 1) throw new Error('--legacy-every must be at least 1')
   if (!o.out) o.out = path.join('results', `scale-${o.n}${o.seeds ? `-seeds${o.seeds}` : ''}.json`)
   return { ...o, words }
 }
@@ -267,9 +271,13 @@ async function main(opts) {
   }
   writePidfile(root, pids)
 
+  // --legacy: every k-th node (never the founder) runs another checkout, an older version, to test a mixed network
+  const legacyNode = i => !!opts.legacy && i > 0 && i % opts.legacyEvery === 0
+  const binOf = i => legacyNode(i) ? path.join(opts.legacy, 'bin', 'natter.js') : BIN
+  if (opts.legacy) log(`${nodes.filter(n => legacyNode(n.i)).length} of ${opts.n} nodes run ${opts.legacy}`)
   async function startNode(node) {
     const out = fs.openSync(path.join(node.dir, 'node.log'), 'a')
-    node.proc = spawn(process.execPath, ['--no-warnings', BIN, 'node'], { env: { ...env, NATTERMATIC_HOME: node.dir }, stdio: ['ignore', out, out] })
+    node.proc = spawn(process.execPath, ['--no-warnings', binOf(node.i), 'node'], { env: { ...env, NATTERMATIC_HOME: node.dir }, stdio: ['ignore', out, out] })
     fs.closeSync(out)
     node.pid = node.proc.pid
     node.starts++

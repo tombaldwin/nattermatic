@@ -6,12 +6,15 @@
 import { authedRequest, PinError, GateError, ProtoError, StartingError, MAX_BODY as MAX_REQ, MIN_RATE } from './tls.js'
 import { PeerAnswered, TimeoutError } from './errors.js'
 import { normHost, validAddr, errMsg, netHint, VERSION } from './config.js'
+import { recId, sha256 } from './crypto.js'
 
 const MAX_REPLY = 1 << 20              // a reply to anything but a hello: only a hello carries a roster
 const PROBE_RETRY_MS = 10 * 60_000     // don't re-probe an address that just failed verification
 const STARTING_RETRY_MS = 30_000       // ...or, sooner, one whose node said it was starting
 const MAX_PROBES = 8, MAX_PROBES_PER_HOST = 2
 export const HELLO_CONCURRENCY = 2     // offline .local names tie up a DNS (libuv) thread each for seconds
+const PEERS_REFRESH_MS = 3600_000      // addresses are sent to a member again after this even if unchanged
+const MAX_PUSH = 200                   // records new since we were last in step with a member, sent with our digest; more, and the whole roster goes
 
 /** @typedef {import('./types.js').PeerRow} PeerRow */
 
@@ -36,7 +39,58 @@ export const HELLO_CONCURRENCY = 2     // offline .local names tie up a DNS (lib
  */
 export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
-  const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION })
+  // A hello carries the roster's digest. Up to 0.4.6 it carried the whole roster, both ways, every
+  // round: per node that grows as N², across the network as N³. Now a member whose node has shown it
+  // compares digests (it sent one) gets only ours, and records only cross when the digests differ:
+  // the one greeted sends all of its own, and the greeter then sends exactly those it lacked. A node
+  // that sends no digest (0.4.x) is sent, and answered with, the whole roster as before.
+  /** the full hello, as 0.4.x sends it, plus our digest so the other side knows we compare them */
+  const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION, digest: roster.digest() })
+  /** @type {Set<string>} members whose node sent a digest in its last hello or reply */
+  const digesting = new Set()
+  /** @type {Map<string, Set<string>>} host -> the ids of the records we held when we last found it holding the same */
+  const inStep = new Map()
+  /** @type {Map<string, { of: string, at: number }>} host -> the addresses (as a hash) last sent it, and when */
+  const peersSent = new Map()
+  /** @param {string} host @param {any} d a hello or a reply to one */
+  const noteDigesting = (host, d) => { if (typeof d?.digest === 'string') digesting.add(host); else digesting.delete(host) }
+  /** Our addresses for `host`, unless it has them already (sent in the last hour, unchanged). @param {string} host */
+  function peersFor(host) {
+    const peers = shareablePeers(), of = sha256(JSON.stringify(peers)), last = peersSent.get(host)
+    if (last && last.of === of && now() - last.at < PEERS_REFRESH_MS) return undefined
+    peersSent.set(host, { of, at: now() })
+    return peers
+  }
+  /**
+   * What a hello in a round carries to `host`: to a node that compares digests, ours and the records
+   * we have taken in since we last found it holding the same as us (a change it most likely lacks).
+   * @param {string} host @returns {{ full: boolean, body: Record<string, unknown> }}
+   */
+  function helloTo(host) {
+    const was = inStep.get(host)
+    const fresh = was ? roster.records.filter(r => !was.has(recId(r))) : []
+    if (!digesting.has(host) || fresh.length > MAX_PUSH) return { full: true, body: { ...helloBody(), peers: peersFor(host) ?? shareablePeers() } }
+    return { full: false, body: { peers: peersFor(host), version: VERSION, digest: roster.digest(), ...(fresh.length ? { records: fresh } : {}) } }
+  }
+  /**
+   * Our answer to a member's hello `d` (merged already): the whole roster to a node that sent no
+   * digest; to one that did, our digest, and the records only if they differ. @param {string} host @param {any} d
+   */
+  function helloReply(host, d) {
+    const base = { host: cfg.host, version: VERSION }
+    if (typeof d?.digest !== 'string') return { ...base, peers: shareablePeers(), records: roster.records }
+    const digest = roster.digest()
+    if (d.digest === digest) inStep.set(host, roster.ids)
+    return { ...base, peers: peersFor(host), digest, ...(d.digest === digest ? {} : { records: roster.records }) }
+  }
+  /**
+   * The records we hold that `theirs` (a member's whole roster) lacks. @param {unknown} theirs
+   */
+  function lacking(theirs) {
+    const have = new Set()
+    for (const r of Array.isArray(theirs) ? theirs : []) { try { have.add(recId(r)) } catch {} }
+    return roster.records.filter(r => !have.has(recId(r)))
+  }
   const knownPeers = () => [...roster.members.values()].filter(m => m.fp !== me.fp).map(m => m.host)
 
   /** @type {Map<string, string>} host -> why it was last unreachable ('' once reached) */
@@ -343,6 +397,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   /** A member's hello to us: what it knows, and its version. @param {string} host @param {any} d */
   function greeted(host, d) {
     if (q.wake.run(host).changes) kick()
+    noteDigesting(host, d)
     mergeRoster(d.records, member(host)?.fp ?? host)
     learnPeers(d.peers)
     noteVersion(host, d.version)
@@ -351,11 +406,32 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   /** @param {string} host */
   async function hello(host) {
     try {
-      const r = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500 })
+      let { full, body } = helloTo(host)
+      /** @type {any} */
+      let r
+      try { r = await call(host, 'POST', '/v1/hello', body, { timeout: 2500 }) } catch (e) {
+        // a node that doesn't know us yet (its roster was reset, say) needs the records that add us
+        if (!(e instanceof PeerAnswered && e.peerStatus === 403 && !full)) throw e
+        digesting.delete(host)
+        full = true
+        r = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500 })
+      }
+      noteDigesting(host, r)
+      if (r.digest === roster.digest()) inStep.set(host, roster.ids)
       learnPeers(r.peers)
       noteVersion(host, r.version)
       if (q.wake.run(host).changes) kick()   // it's reachable: retry anything waiting for it now
+      // it sent its whole roster (merged by now), not having ours: send what it lacks
+      if (!full && Array.isArray(r.records)) {
+        const records = lacking(r.records)
+        if (records.length) {
+          const r2 = await call(host, 'POST', '/v1/hello', { version: VERSION, digest: roster.digest(), records }, { timeout: 2500 })
+          if (r2.digest === roster.digest()) inStep.set(host, roster.ids)
+        }
+      }
     } catch {
+      peersSent.delete(host)
+      inStep.delete(host)
       // nothing answers where we think it is: look for it. Each address must prove it holds the key.
       if (!cfg.routes[host]) await Promise.all(otherAddrs(host).slice(0, 4).map(addr => probe(host, addr)))
     }
@@ -384,7 +460,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   const freshRound = async () => { await helloing; await helloAll() }
 
   return {
-    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, hello, helloAll, freshRound,
+    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, helloReply, hello, helloAll, freshRound,
     knownPeers, nameOf, notMember, contested, contestedNames, settle, reachedAt: (/** @type {string} */ h) => reachedAt.get(h),
   }
 }

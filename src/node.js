@@ -468,7 +468,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       }
       case 'POST /v1/hello': {
         if (peer.fp !== me.fp) peers.greeted(peer.host, d)
-        return reply(res, 200, { host: cfg.host, peers: shareablePeers(), records: roster.records, version: VERSION })
+        return reply(res, 200, peers.helloReply(peer.host, d))
       }
       case 'GET /v1/sessions':
         return reply(res, 200, { host: cfg.host, sessions: [...sessions.keys()], sids: [...sessions.values()].map(s => sessionId(s.token)).filter(Boolean) })

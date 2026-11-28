@@ -16,6 +16,13 @@
   14-day grace period, which is held by any member that has missed removals since, however many. A
   removed machine shows nothing it didn't hold already. A gate that stays shut is now logged as that:
   no nattermatic node at the address, or one that hasn't heard of the latest removal yet.
+- **Greetings no longer carry the whole member list.** Every couple of minutes each machine greets
+  every other, and each greeting carried the whole member list both ways: on a network of 100
+  machines that was about 1.5 GB a round, growing with the cube of the network's size. A greeting now
+  carries a short digest of the list, plus any records taken in since the two machines last held the
+  same; the lists themselves cross only when the digests differ, and then only what one side lacks.
+  Addresses are sent only when they change (and hourly). Machines on 0.4.x, which send no digest, are
+  sent and answered with the whole list as before, so a network can mix versions.
 
 ## 0.4.6 — 2026-11-28
 
