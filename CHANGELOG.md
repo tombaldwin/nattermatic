@@ -16,6 +16,10 @@
   14-day grace period, which is held by any member that has missed removals since, however many. A
   removed machine shows nothing it didn't hold already. A gate that stays shut is now logged as that:
   no nattermatic node at the address, or one that hasn't heard of the latest removal yet.
+- **A change made while a machine is greeting the others gets a greeting round of its own.** Adding,
+  removing or compacting started a round only if none was under way; otherwise the change joined the
+  round in progress, and machines greeted before it heard only by gossip, a minute or so later. Now
+  each change starts a round once the one under way has finished (changes made meanwhile share it).
 - **Greetings no longer carry the whole member list.** Every couple of minutes each machine greets
   every other, and each greeting carried the whole member list both ways: on a network of 100
   machines that was about 1.5 GB a round, growing with the cube of the network's size. A greeting now

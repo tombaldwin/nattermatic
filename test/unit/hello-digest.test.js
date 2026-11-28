@@ -24,9 +24,9 @@ const peersOf = (me, roster, host, routes, now) => createPeers(/** @type {any} *
 /**
  * Machine b.test answering hellos from a.test with its own roster, as this version does, or (legacy)
  * as 0.4.6 did: whatever came, take the records in and answer with all of its own.
- * @param {any} id @param {Roster} roster @param {{ legacy?: boolean, refuseDigestOnly?: boolean }} [o]
+ * @param {any} id @param {Roster} roster @param {{ legacy?: boolean, refuseDigestOnly?: boolean, delayMs?: number }} [o]
  */
-async function machineB(id, roster, { legacy = false, refuseDigestOnly = false } = {}) {
+async function machineB(id, roster, { legacy = false, refuseDigestOnly = false, delayMs = 0 } = {}) {
   /** @type {any[]} */
   const got = []
   /** @type {any[]} */
@@ -49,8 +49,10 @@ async function machineB(id, roster, { legacy = false, refuseDigestOnly = false }
       else if (legacy) { if (Array.isArray(d.records)) roster.merge(d.records); out = [200, { host: 'b.test', peers: [], records: roster.records, version: '0.4.6' }] }
       else { peers.greeted('a.test', d); out = [200, peers.helloReply('a.test', d)] }
       sent.push(out[1])
-      res.writeHead(out[0], { 'content-type': 'application/json' })
-      res.end(JSON.stringify(out[1]))
+      setTimeout(() => {
+        res.writeHead(out[0], { 'content-type': 'application/json' })
+        res.end(JSON.stringify(out[1]))
+      }, delayMs)
     })
   })
   await new Promise(r => s.listen(0, '127.0.0.1', () => r(null)))
@@ -181,4 +183,24 @@ test('the digest is of the records held, in any order of arrival', () => {
   assert.notEqual(ra.digest(), rb.digest())
   rb.merge(ra.records)
   assert.equal(ra.digest(), rb.digest())
+})
+
+test('a change made during a round gets a round of its own, shared by the changes made meanwhile', async () => {
+  const { a, b, ra, rb } = network()
+  const B = await machineB(b, rb, { delayMs: 300 })
+  const pa = peersOf(a, ra, 'a.test', { 'b.test': `127.0.0.1:${B.port}` }, () => Date.now())
+  const until = async (/** @type {() => boolean} */ f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise(r => setTimeout(r, 20)) }
+  try {
+    const round = pa.helloAll()
+    await until(() => B.got.length === 1)        // b has been greeted, and hasn't answered yet
+    const ids = [newIdentity(), newIdentity()]
+    for (const [i, id] of ids.entries()) { ra.add(a, `c${i}.test`, id.cert); pa.tellAll() }
+    assert.equal(pa.helloAll(), round, 'helloAll would only have joined the round under way')
+    await round
+    await until(() => B.got.length === 2)
+    await new Promise(r => setTimeout(r, 500))
+    assert.equal(B.got.length, 2, 'one more round, not one per change')
+    assert.deepEqual(B.got[1].records.map((/** @type {any} */ r) => r.host), ['c0.test', 'c1.test'], 'carrying both')
+    assert.ok(rb.byHost.has('c0.test') && rb.byHost.has('c1.test'), 'and it told b of both')
+  } finally { B.s.closeAllConnections(); B.s.close() }
 })

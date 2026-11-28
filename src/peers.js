@@ -407,6 +407,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   async function hello(host) {
     try {
       let { full, body } = helloTo(host)
+      let sentIds = roster.ids, sentDigest = roster.digest()   // what we held as we sent it
       /** @type {any} */
       let r
       try { r = await call(host, 'POST', '/v1/hello', body, { timeout: 2500 }) } catch (e) {
@@ -414,10 +415,13 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
         if (!(e instanceof PeerAnswered && e.peerStatus === 403 && !full)) throw e
         digesting.delete(host)
         full = true
+        sentIds = roster.ids, sentDigest = roster.digest()
         r = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500 })
       }
       noteDigesting(host, r)
+      // in step now, or as we were when we sent it (we have taken in more since: they go next time)
       if (r.digest === roster.digest()) inStep.set(host, roster.ids)
+      else if (r.digest === sentDigest) inStep.set(host, sentIds)
       learnPeers(r.peers)
       noteVersion(host, r.version)
       if (q.wake.run(host).changes) kick()   // it's reachable: retry anything waiting for it now
@@ -458,9 +462,15 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   }
   /** A hello round begun after this is called: what every machine knows now. */
   const freshRound = async () => { await helloing; await helloAll() }
+  /**
+   * Tell everyone about a change just made here (an add, a removal, a compaction). Not helloAll: a
+   * round already under way has greeted some machines before the change, and in a burst of removals
+   * they heard of the later ones only by gossip. Changes made during one round share the next.
+   */
+  const tellAll = () => { void freshRound() }
 
   return {
-    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, helloReply, hello, helloAll, freshRound,
+    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, helloReply, hello, helloAll, freshRound, tellAll,
     knownPeers, nameOf, notMember, contested, contestedNames, settle, reachedAt: (/** @type {string} */ h) => reachedAt.get(h),
   }
 }

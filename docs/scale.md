@@ -91,8 +91,11 @@ its newest four keys, so after four or more removals in quick succession the rem
 the gate of a node that had not heard of any of them (it answered 404, logged as "answered by a
 different machine"), and those nodes learned of the removals only when they next greeted someone
 who had (within a hello period). A client now tags its newest key and its oldest still in grace
-(`gateTags` in src/crypto.js), which opens the gate of a node at any key in between, so a burst
-should spread like a single removal. Finally a probe message from a removed machine must not
+(`gateTags` in src/crypto.js), which opens the gate of a node at any key in between. A burst also
+waited on gossip for another reason: each removal joined the hello round already under way, so
+machines greeted before the later removals heard of them only from others; now a change starts a
+round of its own once the current one ends (`tellAll` in src/peers.js). A burst now spreads like a
+single removal. Finally a probe message from a removed machine must not
 arrive, and one from a member must.
 
 ## What the first runs found (0.4.6, one Mac, 10 cores)
