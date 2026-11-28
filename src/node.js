@@ -28,6 +28,7 @@ import { createInvites } from './invites.js'
 import { createPeers } from './peers.js'
 import { createMessages } from './messages.js'
 import { createLeases, sessionId } from './leases.js'
+import { createStats } from './stats.js'
 import { parsePeer, normHost, machineName, sanitizeName, shQuote, validAddr, tailscaleNameAsync, localIPv4s, errMsg, ensureHomeDir, rosterPath, MAX_TTL_MS, VERSION } from './config.js'
 
 const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity check) is small
@@ -74,6 +75,11 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   /** @type {() => void} */
   let rotate = () => {}
   server.on('connection', () => rotate())
+  // traffic counters, for measuring (NATTERMATIC_STATS=1, see stats.js): off, nothing below runs
+  const stats = createStats(process.env.NATTERMATIC_STATS === '1')
+  /** @type {WeakMap<import('node:net').Socket, string>} connection -> the route it served (after the identity exchange) */
+  const served = new WeakMap()
+  if (stats.on) server.on('connection', (/** @type {import('node:net').Socket} */ sock) => sock.once('close', () => stats.wire(served.get(sock) || '/v1/auth', sock.bytesRead, sock.bytesWritten)))
   await new Promise(/** @param {(v?: void) => void} resolve */ (resolve, reject) => {
     server.once('error', reject)
     server.listen(cfg.port, () => { server.off('error', reject); resolve() })
@@ -201,7 +207,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   // ---------- peers (see peers.js) ----------
   const peers = createPeers({
     cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, mergeRoster,
-    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias,
+    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, stats,
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
@@ -327,8 +333,10 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const authed = new WeakMap()
   /** @param {Res} res @param {number} status @param {unknown} obj */
   function reply(res, status, obj) {
+    const text = JSON.stringify(obj)
+    if (stats.on) stats.add('in', (res.req.url || '/').split('?')[0], 0, Buffer.byteLength(text))
     res.writeHead(status, { 'content-type': 'application/json' })
-    res.end(JSON.stringify(obj))
+    res.end(text)
   }
 
   let errorsLogged = 0, errorMinute = 0
@@ -347,6 +355,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     try { u = new URL(req.url || '/', 'https://x') } catch { return reply(res, 404, { error: 'not found' }) }   // like any unknown path
     const p = u.pathname
     const sock = /** @type {import('node:tls').TLSSocket} */ (req.socket)
+    if (stats.on && p !== '/v1/auth') served.set(sock, p)
     // ---- identity, step 1 (the gate): a client that holds a discovery key learns who we are ----
     // Anyone else gets the same 404 as for any unknown path.
     if (p === '/v1/auth') {
@@ -395,6 +404,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     const newcomer = !clientFp && !joining && p === '/v1/hello' && !!fp && fp !== me.fp && !roster.members.has(fp)
     const readMax = joining ? MAX_JOIN_REQ : clientFp ? MAX_REQ : newcomer ? MAX_NEWCOMER_REQ : 0
     const body = req.method === 'POST' && readMax ? await readBody(req, readMax) : ''
+    if (stats.on && body) stats.add('in', p, Buffer.byteLength(body), 0, 0)   // the reply counts the request
     /** @type {Record<string, any>} request body (untrusted: every field is checked where it's used) */
     let d = {}
     if (body) { try { d = JSON.parse(body) } catch { return reply(res, 400, { error: 'bad JSON' }) } }
@@ -518,6 +528,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
           roster: rosterStatus(),
           members: members(), sessions: [...sessions.keys()], counts: q.counts.all(), peers: allPeers(),
           pending: db.prepare(`SELECT id,to_addr,role,attempts,replicated,last_error FROM messages WHERE state='pending' ORDER BY sent_at LIMIT 20`).all(),
+          ...(stats.on ? { stats: stats.snapshot(), rss: process.memoryUsage().rss } : {}),
         })
       case 'POST /local/invite': {
         if (!roster.members.has(me.fp)) throw httpErr(409, 'this machine is not a member of its network, so it cannot invite others')

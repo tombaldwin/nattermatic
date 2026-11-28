@@ -31,9 +31,10 @@ export const HELLO_CONCURRENCY = 2     // offline .local names tie up a DNS (lib
  *   adoptSelfAlias: (name: string) => boolean,
  *   mergeRoster: (records: unknown, from?: string) => boolean,
  *   kick: () => void,
- * }} o kick: start the forwarding loop (a machine became reachable)
+ *   stats?: ReturnType<typeof import('./stats.js').createStats>,
+ * }} o kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js)
  */
-export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick }) {
+export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
   const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION })
   const knownPeers = () => [...roster.members.values()].filter(m => m.fp !== me.fp).map(m => m.host)
@@ -176,6 +177,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const deadline = left(host, until)   // none left is a timeout, not a failure to reach the machine
     try {
       const r = await authedRequest({ addr: target, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.dks, timeout: Math.min(timeout, deadline), deadline }, max)
+      if (stats?.on) stats.add('out', path, Buffer.byteLength(body), Buffer.byteLength(r.text))
       if (!probe) noteReach(host, null)
       return r
     } catch (e) {
@@ -216,6 +218,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     try {
       r = await authedRequest({ addr, method: 'POST', path: '/v1/hello', body: JSON.stringify(helloBody()), headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept, dks: roster.dks, timeout }, MAX_REQ)
     } catch (e) { throw new Error(e instanceof PinError ? `${addr}: not a machine on this network` : `${addr}: ${errMsg(e)}`) }
+    if (stats?.on) stats.add('out', '/v1/hello', Buffer.byteLength(JSON.stringify(helloBody())), Buffer.byteLength(r.text))
     const m = roster.members.get(r.peerFp)
     if (!m) throw new Error(`${addr}: not a machine on this network`)
     if (r.status === 200 && m.fp !== me.fp) { try { const d = JSON.parse(r.text); mergeRoster(d.records, m.fp); learnPeers(d.peers); noteVersion(m.host, d.version) } catch {} }
