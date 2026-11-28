@@ -151,6 +151,31 @@ answering as 0.4.6 does, and the harness runs mixed networks (`--legacy` with a 
 0.4.6-equivalent code, every second node), from partial rosters (`--seeds 3`), through fanout, mesh
 and a removal burst.
 
+## After the fixes (same Mac, 2026-11-28)
+
+`results/fix-{50,100}.json`, all scenarios, 3-minute steady window, against the first runs above.
+The Mac was under more memory pressure for these runs (swap full), so latency figures are noisier;
+the mesh row has a paired run, both versions back to back at N=100.
+
+| | N=50 before | N=50 after | N=100 before | N=100 after |
+|---|---|---|---|---|
+| gossip per node (app bytes/min) | 2.4 MB | 9.7 KB | 9.6 MB | 20.7 KB |
+| hello size | 74 KB | 126 B | 148 KB | 126 B |
+| network gossip (app bytes/min) | 60 MB | 0.24 MB | 479 MB | 1.0 MB |
+| hellos sent per node per min (expected 24.5 / 49.5) | 16.2 | 18.8 | 32.3 | 46.5 |
+| mesh delivery p50 / p99 | 20 / 91 ms | 23 / 118 ms | 93 ms / 8.4 s | 1.8 / 12 s |
+| mesh, paired run (before / after, back to back) | | | 5.5 / 28 s | 321 ms / 2.8 s |
+| fanout, all delivered | 0.84 s | 0.98 s | 2.8 s | 3.4 s |
+| removal: all nodes drop the removed | 45 s (3) | 1.6 s (1), then 2.5 s (burst of 2) | 116 s (5) | 5.8 s (1), then 3.0 s (burst of 4) |
+| leases: sessions starved / grants cv | 1 / 0.65 | 0 / 0.19 | 41 / 1.07 | 16 / 0.49 |
+
+`fit` over the new runs: hello size ~ N^0, per-node gossip ~ N^1.1, network ~ N^2.1 (was 1, 2, 3).
+What's left of a hello's cost is its connection: about 5 KB on the wire, nearly all TLS handshake, so
+N=1000 would be about 5 MB/min per node on the wire, and rounds take about as long as N hellos at
+two at a time. With rounds at random intervals the network is never quiet, so the harness now
+counts it quiet when hellos are down to the steady rate (`quiesce`), and the mesh's "during hello
+rounds" split no longer means much.
+
 ## Traffic counters
 
 Nothing in a node counts bytes normally. `NATTERMATIC_STATS=1` turns on counters in `src/stats.js`:

@@ -355,7 +355,11 @@ async function main(opts) {
     const count = async () => (await statuses()).reduce((a, s) => a + (s.stats?.out?.['/v1/hello']?.requests ?? 0), 0)
     const t = now()
     let last = await count()
-    while (now() - t < maxMs) { await sleep(3000); const c = await count(); if (c === last) break; last = c }
+    // quiet: hellos down to the steady rate. With rounds at random intervals, N nodes start one every
+    // 120/N s on average, so with many nodes some hello is nearly always under way; none at all is
+    // only how it looked when rounds were synchronised
+    const steady3s = opts.n * (opts.n - 1) / (HELLO_EVERY_MS / 1000) * 3
+    while (now() - t < maxMs) { await sleep(3000); const c = await count(); if (c - last <= 2 * steady3s) break; last = c }
     return now() - t
   }
   const psNodes = () => psOf(nodes.filter(n => n.running).map(n => n.pid))
@@ -712,10 +716,11 @@ const SCENARIOS = {
     }))
     for (const s of live) s.handlers.delete(h)
     const left = []
-    for (const n of names) { try { const r = await nodes[0].local.req('POST', '/local/lease', { op: 'check', resource: n }); if (r.lease) left.push(r.lease) } catch {} }
+    let heldForNext = 0     // held for a waiter whose session has stopped asking: lapses by itself (RESERVE_MS)
+    for (const n of names) { try { const r = await nodes[0].local.req('POST', '/local/lease', { op: 'check', resource: n }); if (r.lease?.kind === 'reserved') heldForNext++; else if (r.lease) left.push(r.lease) } catch {} }
     const g = [...grants.values()]
     const gm = mean(g), sd = Math.sqrt(mean(g.map(x => (x - gm) ** 2)))
-    const out = { sessions: live.length, names: names.length, seconds: opts.leaseSec, claims, grants: g.reduce((a, b) => a + b, 0), refusals, notifyRegistered: notifyTrue, notices, waitersMaxAtOnce: waitersMax, grantMs: stats(grantMs), claimCallMs: stats(claimCallMs), fairness: { grantsPerSession: stats(g), min: Math.min(...g), cv: round(gm ? sd / gm : 0, 2), starved: g.filter(x => x === 0).length }, leftHeldAtEnd: left.length, errorCount: errors.length, errors: [...new Set(errors)].slice(0, 5) }
+    const out = { sessions: live.length, names: names.length, seconds: opts.leaseSec, claims, grants: g.reduce((a, b) => a + b, 0), refusals, notifyRegistered: notifyTrue, notices, waitersMaxAtOnce: waitersMax, grantMs: stats(grantMs), claimCallMs: stats(claimCallMs), fairness: { grantsPerSession: stats(g), min: Math.min(...g), cv: round(gm ? sd / gm : 0, 2), starved: g.filter(x => x === 0).length }, leftHeldAtEnd: left.length, heldForNextAtEnd: heldForNext, errorCount: errors.length, errors: [...new Set(errors)].slice(0, 5) }
     log(`${out.grants} grants from ${claims} claims (${refusals} refused, ${notifyTrue} waits registered, ${notices.free} free notices); grant p50 ${out.grantMs.p50} p99 ${out.grantMs.p99} ms; claim call p50 ${out.claimCallMs.p50} p99 ${out.claimCallMs.p99} ms; grants/session min ${out.fairness.min} max ${out.fairness.grantsPerSession.max} cv ${out.fairness.cv}; errors ${errors.length}`)
     if (errors.length) hit('leases', 'errors', errors.length, 0, errors[0])
     if (out.grantMs.p99 > 10_000) hit('leases', 'grantP99Ms', out.grantMs.p99, 10_000)
