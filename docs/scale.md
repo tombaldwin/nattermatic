@@ -27,7 +27,7 @@ finding (`thresholds` in the JSON, listed in the summary), not a crash: the run 
 | `--port-base` | 20000 | first port; node i listens on base + i |
 | `--batch` | 10 | nodes started at once, each batch waited for before the next |
 | `--sessions` | 1 | fake sessions per node |
-| `--steady-min` | 5 | idle window; a hello round is every 120 s, so 3 min or more holds at least one |
+| `--steady-min` | 5 | idle window; a node's hello rounds are 60–180 s apart (120 s on average), so 3 min or more holds at least one per node |
 | `--mesh-sec`, `--mesh-rate` | 60, 0.2 | mesh duration, and sends per second per session |
 | `--lease-sec`, `--lease-names` | 30, 10 | lease contention duration and names |
 | `--churn-sec`, `--churn-msgs` | 20, 2 | how long a fifth of the machines stay off, and messages each live session sends them meanwhile |

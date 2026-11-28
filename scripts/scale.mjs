@@ -27,7 +27,7 @@ import { peerCertificate, pinnedRequest } from '../src/tls.js'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BIN = path.join(REPO, 'bin', 'natter.js')
 const PIDFILE = path.join(REPO, 'results', 'scale.pids')
-const HELLO_EVERY_MS = 120_000           // src/node.js HELLO_EVERY: the gossip period the measurements are read against
+const HELLO_EVERY_MS = 120_000           // src/node.js HELLO_EVERY: the mean gossip period (each wait is 0.5–1.5× it) the measurements are read against
 const E2E_PORTS = [17771, 17950]
 const ALL = ['steady', 'join', 'fanout', 'mesh', 'leases', 'churn', 'removal']   // run in this order: removal leaves machines off the network
 const sleep = ms => new Promise(r => setTimeout(r, ms))

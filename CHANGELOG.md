@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
+  intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
+  machines that started together (a whole network after a power cut, or a scale test) drift apart
+  instead of all greeting every other machine at the same moment, when a message sent then had to
+  wait behind the round. Nothing else about the rounds changes.
+
 ## 0.4.6 — 2026-11-28
 
 - **Lease notices come from your own machine, whichever machine keeps the lease.** When a lease on

@@ -35,6 +35,7 @@ const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity ch
 const MAX_NEWCOMER_REQ = 2 * MAX_ROSTER_BYTES   // a new member's first hello, read before it has proved its key
 const MAX_JOIN_CHAIN = 4               // add records an unknown client may submit (it, whoever added it, ...)
 const HELLO_EVERY = 120_000
+const HELLO_JITTER = 0.5               // each wait between rounds is drawn from HELLO_EVERY × (1 ± this)
 const PEER_FORGET_MS = 30 * 86400_000
 const PEERS_WAIT_MS = 5000             // `peers` answers by then: a machine that slow counts as offline
 const COMPACT_WAIT_MS = 100_000        // to catch up before a snapshot: the command waits a little longer
@@ -605,13 +606,16 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   }
   const timers = [
     setInterval(flush, 5000),
-    setInterval(helloAll, HELLO_EVERY),
     setInterval(gc, 3600_000),
     setInterval(rotate, 60_000),   // an expired invite's key stops being presented
     // each on its own: a slow machine must not stack up passes of either, nor hold up the other
     setInterval(() => leasePass('sweep', () => leases.sweep()), leaseEvery),
     setInterval(() => leasePass('renewal', () => leases.renewActive((auth, body) => askAuthority(auth, body))), leaseEvery),
   ]
+  // rounds at random intervals around the period, not on the beat: machines started together (a
+  // whole network, after a power cut) would otherwise all greet everyone at the same moment, and
+  // every message sent then waits behind the round
+  const stopHellos = everyAbout(helloAll, HELLO_EVERY, HELLO_JITTER)
   helloAll()
   kick()
   gc()
@@ -622,6 +626,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     closing = true
     log('shutting down')
     timers.forEach(clearInterval)
+    stopHellos()
     hub.closeAll()
     discovery?.stop()
     server.close()
@@ -631,6 +636,23 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
   return { server, shutdown }
+}
+
+/** How long to wait before the next of something done about every `period` ms: period × (1 ± jitter), uniformly, so the mean is the period. @param {number} period @param {number} jitter @param {number} r in [0, 1) */
+export const jitteredWait = (period, jitter, r) => period * (1 - jitter + 2 * jitter * r)
+
+/**
+ * Run `fn` about every `period` ms: each wait is drawn afresh from period × (1 ± jitter), so the mean
+ * period is kept while machines drift apart in phase instead of staying in step. Returns a function
+ * that stops it.
+ * @param {() => unknown} fn @param {number} period @param {number} jitter @param {() => number} [rand]
+ */
+export function everyAbout(fn, period, jitter, rand = Math.random) {
+  /** @type {NodeJS.Timeout} */
+  let t
+  const next = () => { t = setTimeout(() => { next(); fn() }, jitteredWait(period, jitter, rand())) }
+  next()
+  return () => clearTimeout(t)
 }
 
 /**
