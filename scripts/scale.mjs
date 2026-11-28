@@ -251,7 +251,7 @@ async function main(opts) {
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('NATTERMATIC_')))
   // leases on test time, so contention resolves within a scenario (as test/e2e/harness.js does)
-  Object.assign(env, { NATTERMATIC_STATS: '1', NATTERMATIC_LEASE_MIN_MS: '2000', NATTERMATIC_LEASE_GRACE_MS: '5000', NATTERMATIC_LEASE_SWEEP_MS: '1000' })
+  Object.assign(env, { NATTERMATIC_STATS: '1', NATTERMATIC_LEASE_MIN_MS: '2000', NATTERMATIC_LEASE_GRACE_MS: '5000', NATTERMATIC_LEASE_SWEEP_MS: '1000', NATTERMATIC_LEASE_RESERVE_MS: '5000' })
 
   const nodes = []
   const pids = new Set()

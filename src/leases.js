@@ -19,8 +19,10 @@
 //     under the same name on the same machine, before then, keeps its leases (an adapter restart)
 //   - a person breaks it (`natter lease break`, never an agent tool); the holder is told
 //
-// When a lease ends, its holder and anyone waiting for the resource get a notice from leases@ on
-// their own machine. For a holder or waiter on another machine, the authority sends an ordinary
+// When a lease ends, its holder gets a notice from leases@ on its own machine, and so does the agent
+// that has waited longest for the resource, for which it is then held a short while (RESERVE_MS):
+// only it can claim it meanwhile, and if it doesn't, the next in line is told. Waiters are served in
+// the order they asked, rather than all told at once to race for it. For a holder or waiter on another machine, the authority sends an ordinary
 // signed message from leases@ itself: readable text, with the fixed fields (what ended, why, who held
 // it) on its last line. So it travels like any message (queued while that machine is off, with copies,
 // one id, the sender's allowance). The holder's node, taking the message for one of its sessions,
@@ -51,6 +53,9 @@ export const MAX_HELD = 64            // leases one holder may have on one machi
 // with messages (a machine with many sessions has far fewer leases than this)
 export const MAX_HELD_HOST = 1000
 const MAX_WAITERS = 50                // agents waiting to hear one resource is free
+// when a lease ends, the resource is held this long for the agent that has waited longest, and only
+// it is told; unclaimed by then, it goes to the next (the end-to-end tests make it shorter)
+export const RESERVE_MS = Number(process.env.NATTERMATIC_LEASE_RESERVE_MS) || 60_000
 export const MAX_WAITERS_HOST = 1000  // waits by all of one machine's agents, on this machine's resources
 export const MAX_NOTE = 500
 export const MAX_RESOURCE = 200
@@ -78,7 +83,7 @@ export const SID = /^[\w-]{16,64}$/
  * A notice about a lease on one machine's resource, for a holder ('ended') or a waiter ('free') on
  * another, in fixed fields. `resource` is its bare name: the machine it's on is whoever sends this.
  * `by`: who broke it, as `name@host`.
- * @typedef {{ kind: 'ended' | 'free', resource: string, why: Why, by?: string, holder: string, claimed_at: number }} Notice
+ * @typedef {{ kind: 'ended' | 'free', resource: string, why: Why, by?: string, holder: string, claimed_at: number, held_s?: number }} Notice
  */
 const WHY = {
   cap: () => 'reached its hard cap', expired: () => 'ran out (it was not renewed)', released: () => 'was released',
@@ -107,13 +112,15 @@ export function cleanNotice(n, authority) {
     const resource = parseResource(d.resource, authority).name
     const by = why === 'broken' ? { by: cleanAddr(d.by) } : {}
     const at = Number.isSafeInteger(d.claimed_at) && /** @type {number} */ (d.claimed_at) >= 0 && /** @type {number} */ (d.claimed_at) <= 8.64e15 ? /** @type {number} */ (d.claimed_at) : 0
-    return /** @type {Notice} */ ({ kind, resource, why, holder: cleanAddr(d.holder), claimed_at: at, ...by })
+    const held = kind === 'free' && Number.isSafeInteger(d.held_s) && /** @type {number} */ (d.held_s) > 0 && /** @type {number} */ (d.held_s) <= 3600 ? { held_s: /** @type {number} */ (d.held_s) } : {}
+    return /** @type {Notice} */ ({ kind, resource, why, holder: cleanAddr(d.holder), claimed_at: at, ...by, ...held })
   } catch { return null }
 }
 
 /** The notice as a session reads it, written by its own node. @param {Notice} n @param {string} authority the machine whose resource it is */
 export function noticeText(n, authority) {
   const res = `${n.resource}@${authority}`, why = whyText(n)
+  if (n.kind === 'free' && n.held_s) return `nattermatic: ${res} is free now (${n.holder}'s lease ${why}), and you're next in line: it's held for you for ${fmtLeft(n.held_s * 1000)}. Claim it now if you still need it; after that it goes to whoever is next.`
   if (n.kind === 'free') return `nattermatic: ${res} is free now (${n.holder}'s lease ${why}). It isn't yours yet: claim it if you still need it.`
   // by name, so a session that restarted under it hears (its leases carry over to it); but a new
   // agent given the same name later may get it too (#7), so it says which claim it was
@@ -182,13 +189,14 @@ export function cleanLease(l, authority) {
   } catch { return null }
   const n = (/** @type {unknown} */ v) => Number.isSafeInteger(v) && /** @type {number} */ (v) >= 0 ? /** @type {number} */ (v) : 0
   return {
-    resource: `${res.name}@${authority}`, holder, kind: l.kind === 'process' ? 'process' : 'session',
+    resource: `${res.name}@${authority}`, holder, kind: l.kind === 'process' || l.kind === 'reserved' ? l.kind : 'session',
     note: String(l.note ?? '').slice(0, MAX_NOTE), left_s: n(l.left_s), cap_s: n(l.cap_s), held_s: n(l.held_s), ttl_s: n(l.ttl_s),
   }
 }
 
 /** @param {any} l */
 export function formatLease(l) {
+  if (l.kind === 'reserved') return `held for ${l.holder}, next in line, for ${fmtLeft(l.left_s * 1000)} unless it claims it sooner`
   return `held by ${l.holder}${l.kind === 'process' ? ' (a terminal or a running command)' : ''} for ${fmtLeft(l.held_s * 1000)}, ${fmtLeft(l.left_s * 1000)} left unless renewed${l.note ? `; the holder's note: ${JSON.stringify(l.note)}` : ''}`
 }
 /** @param {any} r */
@@ -243,10 +251,11 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     renew: db.prepare(`UPDATE leases SET expires_at=?, ttl_ms=?, note=?, holder_name=? WHERE resource=? AND id=?`),
     rebind: db.prepare(`UPDATE leases SET holder_sid=?, holder_name=? WHERE resource=? AND holder_host=? AND holder_sid=?`),
     del: db.prepare(`DELETE FROM leases WHERE resource=? AND id=?`),
-    count: db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE holder_host=? AND holder_name=?`),
-    countHost: db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE holder_host=?`),
+    count: db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE holder_host=? AND holder_name=? AND kind!='reserved'`),
+    countHost: db.prepare(`SELECT COUNT(*) AS n FROM leases WHERE holder_host=? AND kind!='reserved'`),
     wait: db.prepare(`INSERT OR IGNORE INTO lease_waiters(resource,host,name,added_at) VALUES (?,?,?,?)`),
-    waiters: db.prepare(`SELECT host, name FROM lease_waiters WHERE resource=?`),
+    waiters: db.prepare(`SELECT host, name FROM lease_waiters WHERE resource=? ORDER BY added_at, rowid`),
+    unwaitOne: db.prepare(`DELETE FROM lease_waiters WHERE resource=? AND host=? AND name=?`),
     nWaiters: db.prepare(`SELECT COUNT(*) AS n FROM lease_waiters WHERE resource=?`),
     nWaitersHost: db.prepare(`SELECT COUNT(*) AS n FROM lease_waiters WHERE host=?`),
     waiting: db.prepare(`SELECT 1 FROM lease_waiters WHERE resource=? AND host=? AND name=?`),
@@ -278,12 +287,14 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     const t = now()
     if (t < row.expires_at && t < row.cap_at) return row
     end(row, t >= row.cap_at ? 'cap' : 'expired')
-    return null
+    // it may be held for the next in line now
+    const next = /** @type {LeaseRow | undefined} */ (q.get.get(resource))
+    return next && t < next.expires_at && t < next.cap_at ? next : null
   }
 
   /** @param {LeaseRow} row */
   const view = row => ({
-    resource: `${row.resource}@${host()}`, holder: `${row.holder_name}@${row.holder_host}`, kind: row.kind, note: row.note,
+    resource: `${row.resource}@${host()}`, holder: `${row.holder_name}@${row.holder_host}`, kind: row.kind, note: row.kind === 'reserved' ? '' : row.note,
     left_s: Math.max(0, Math.round((Math.min(row.expires_at, row.cap_at) - now()) / 1000)),
     cap_s: Math.max(0, Math.round((row.cap_at - now()) / 1000)), held_s: Math.round((now() - row.acquired_at) / 1000),
     ttl_s: Math.round(row.ttl_ms / 1000),
@@ -291,6 +302,8 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
 
   /** Is `h` the holder of `row`? A session is its id (its name may change on a reconnect); a process its name and id. @param {LeaseRow} row @param {Holder} h */
   const holds = (row, h) => row.holder_host === h.host && row.kind === h.kind && row.holder_sid === h.sid && (h.kind === 'session' || row.holder_name === h.name)
+  /** Is `row` the resource held for `h`, next in line? @param {LeaseRow | null} row @param {Holder} h */
+  const heldFor = (row, h) => row?.kind === 'reserved' && row.holder_host === h.host && row.holder_name === h.name
   /** An earlier session of the same name, on the same machine. @param {LeaseRow} row @param {Holder} h */
   const earlierSelf = (row, h) => h.kind === 'session' && row.kind === 'session' && row.holder_host === h.host && row.holder_name === h.name && row.holder_sid !== h.sid
 
@@ -302,13 +315,48 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     if (!q.del.run(row.resource, row.id).changes) return
     missing.delete(row.id)
     const holder = `${row.holder_name}@${row.holder_host}`
+    if (row.kind === 'reserved') {
+      // held for the next in line, which didn't claim it (or declined, or a person broke it): the next
+      // after it hears about the lease that ended, as it would have
+      const lapsed = why === 'expired' || why === 'cap'     // (a hold's cap is its end)
+      log(`${row.resource}@${host()} was held for ${holder}, next in line, which ${lapsed ? 'did not claim it in time' : why === 'released' ? 'declined it' : whyText({ why, by })}`)
+      /** @type {Omit<Notice, 'kind'> | null} */
+      let was = null
+      try { was = JSON.parse(row.note) } catch {}
+      // one that lapsed: the rest are all told at once, as they were before there was a line, so a
+      // line of agents that have gone (or never mean to claim) holds the resource up only this once
+      if (was && lapsed) tellAll(row.resource, was)
+      else if (was) handOn(row.resource, was)
+      return
+    }
     log(`lease on ${row.resource}@${host()} (${holder}) ended: it ${whyText({ why, by })}`)
     /** @type {Omit<Notice, 'kind'>} */
     const about = { resource: row.resource, why, ...(by ? { by } : {}), holder, claimed_at: row.acquired_at }
     if (tellHolder && row.kind === 'session') tell(row.holder_host, row.holder_name, { kind: 'ended', ...about })
-    const waiters = /** @type {{ host: string, name: string }[]} */ (q.waiters.all(row.resource))
-    q.unwait.run(row.resource)
-    for (const w of waiters) tell(w.host, w.name, { kind: 'free', ...about })
+    handOn(row.resource, about)
+  }
+
+  /**
+   * Hold a resource that has just come free for the agent that has waited longest, and tell it (only
+   * it). The hold is a row in leases, of kind 'reserved', whose note keeps what ended, for the next.
+   * @param {string} resource @param {Omit<Notice, 'kind'>} about
+   */
+  function handOn(resource, about) {
+    // the first in line, passing over agents on this machine whose session has gone
+    const line = /** @type {{ host: string, name: string }[]} */ (q.waiters.all(resource))
+    const w = line.find(x => x.host !== host() || sessions.has(x.name))
+    for (const x of line.slice(0, w ? line.indexOf(w) : line.length)) q.unwaitOne.run(resource, x.host, x.name)
+    if (!w) return
+    q.unwaitOne.run(resource, w.host, w.name)
+    const t = now()
+    q.put.run(resource, w.host, w.name, '', 'reserved', JSON.stringify(about), crypto.randomUUID(), t, t + RESERVE_MS, t + RESERVE_MS, RESERVE_MS)
+    tell(w.host, w.name, { kind: 'free', ...about, held_s: Math.max(1, Math.round(RESERVE_MS / 1000)) })
+  }
+  /** Tell everyone waiting that the resource is free, held for none of them. @param {string} resource @param {Omit<Notice, 'kind'>} about */
+  function tellAll(resource, about) {
+    const line = /** @type {{ host: string, name: string }[]} */ (q.waiters.all(resource))
+    q.unwait.run(resource)
+    for (const w of line) tell(w.host, w.name, { kind: 'free', ...about })
   }
 
   /**
@@ -329,7 +377,9 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     const t = now()
     const ttl = clamp(d.ttl_ms, DEFAULT_TTL_MS, MIN_TTL_MS, MAX_TTL_MS)
     const note = String(d.note ?? '').slice(0, MAX_NOTE)
-    const row = current(resource)
+    const reserved = current(resource)
+    // held for this agent, next in line: it's a new lease, as if the resource were free
+    const row = heldFor(reserved, holder) ? null : reserved
     if (row && holds(row, holder)) {
       q.renew.run(Math.min(t + ttl, row.cap_at), ttl, note || row.note, holder.name, resource, row.id)
       return { ok: true, renewed: true, lease: view(/** @type {LeaseRow} */ (q.get.get(resource))) }
@@ -345,7 +395,9 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
           if (n(q.nWaiters.get(resource)) < MAX_WAITERS) waits = q.wait.run(resource, holder.host, holder.name, t).changes > 0
         }
       }
-      return { ok: false, lease: view(row), same_name: earlierSelf(row, holder), notify: waits }
+      // its place in line: those ahead of it, and one more if the resource is held for the next already
+      const place = waits ? /** @type {{ host: string, name: string }[]} */ (q.waiters.all(resource)).findIndex(w => w.host === holder.host && w.name === holder.name) + 1 + (row.kind === 'reserved' ? 1 : 0) : 0
+      return { ok: false, lease: view(row), same_name: earlierSelf(row, holder), notify: waits, ...(place ? { place } : {}) }
     }
     if (!row) {
       if (n(q.count.get(holder.host, holder.name)) >= MAX_HELD) throw limitErr(`${holder.name}@${holder.host} already holds ${MAX_HELD} leases here`)
@@ -388,6 +440,8 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
   function release({ resource, holder, takeover }) {
     const row = current(resource)
     if (!row) return { ok: true, released: false }
+    // held for it, and it doesn't want it after all: the next in line hears
+    if (heldFor(row, holder)) { end(row, 'released'); return { ok: true, released: false } }
     if (!holds(row, holder) && !(earlierSelf(row, holder) && takeover === true)) return { ok: false, lease: view(row), same_name: earlierSelf(row, holder) }
     end(row, 'released', { tellHolder: false })
     return { ok: true, released: true }

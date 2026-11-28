@@ -116,7 +116,8 @@ port, a deploy), `claim` a lease on it, with a note saying what you're doing, an
 you're done. Name it like an agent: `testdb@desk.local`, or just `testdb` for this machine.
 
 - If the claim is refused, don't use the resource, and never work round the lease. Wait (with
-  `notify: true` you get a message when it's free, and then claim it again), ask its holder, or ask
+  `notify: true` you wait in line: when your turn comes you get a message, and it's held for you
+  for a minute, so claim it again then), ask its holder, or ask
   your user.
 - In Claude Code and Codex your lease is renewed while you keep working; in other agents, claim it again
   before it runs out. Claiming it again always renews it. If you're told it

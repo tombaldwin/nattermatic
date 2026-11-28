@@ -109,7 +109,10 @@ arrive, and one from a member must.
   behind it: at N=100 the mesh's p50 delivery was 71 ms but its p99 7.7 s, all of it in the round's
   10–15 s.
 - Leases with many waiters: a release notifies every waiter (a message each), and all re-claim at
-  once; one wins. At N=100 (101 sessions, 10 names, 30 s) 41 sessions never got a lease.
+  once; one wins. At N=100 (101 sessions, 10 names, 30 s) 41 sessions never got a lease. Since then
+  a release tells only the longest waiter, and holds the resource for it for `RESERVE_MS` (60 s;
+  the harness sets 5 s): see `handOn` in src/leases.js. A hold that lapses tells everyone still
+  waiting, as before, so a line of agents that never claim costs one hold, not one each.
 - Removals in a burst of four or more: see above.
 
 ## Roster digests (after 0.4.6)
