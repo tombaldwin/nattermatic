@@ -26,6 +26,13 @@ function splitAddr(addr) {
 
 export class PinError extends Error {}
 /**
+ * The gate stayed shut: a 404 to the first step, which is what a node answers anyone who doesn't
+ * show a discovery key it holds, and what anything that isn't a node answers.
+ */
+export class GateError extends PinError {
+  constructor() { super('the gate did not open: not a nattermatic node, or one that has not heard of the latest removal yet') }
+}
+/**
  * The node at the address says it's still starting (it answers every request that way until it's
  * ready). Unproved, like anything before the identity check: believing it only means waiting a little.
  */
@@ -142,6 +149,7 @@ export async function authedRaw(o) {
     if (r1.statusCode === 503 && who?.error === 'starting') throw new StartingError('its node is starting')
     // a member of our network running another version (the claim is only used for the message)
     if (r1.statusCode === 200 && Number.isSafeInteger(who?.proto) && who.proto !== PROTO && !o.anyProto) throw new ProtoError(who.proto)
+    if (r1.statusCode === 404) throw new GateError()
     const key = r1.statusCode === 200 && typeof who?.fp === 'string' ? o.accept.get(who.fp) : undefined
     if (!key || !checkAuth(key, 'server', ekm, who.sig)) throw notExpected()
     const peerFp = String(who.fp)

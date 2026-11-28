@@ -3,7 +3,7 @@
 // An address is used for a member only once the machine there proves it holds that member's key.
 // Addresses come from beacons, from requests members send us, from what other members tell us, and
 // from configured names; each is a hint until a handshake there verifies it.
-import { authedRequest, PinError, ProtoError, StartingError, MAX_BODY as MAX_REQ, MIN_RATE } from './tls.js'
+import { authedRequest, PinError, GateError, ProtoError, StartingError, MAX_BODY as MAX_REQ, MIN_RATE } from './tls.js'
 import { PeerAnswered, TimeoutError } from './errors.js'
 import { normHost, validAddr, errMsg, netHint, VERSION } from './config.js'
 
@@ -176,15 +176,18 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   async function send({ host, fp, publicKey, target, method, path, body, timeout, max, until, probe }) {
     const deadline = left(host, until)   // none left is a timeout, not a failure to reach the machine
     try {
-      const r = await authedRequest({ addr: target, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.dks, timeout: Math.min(timeout, deadline), deadline }, max)
+      const r = await authedRequest({ addr: target, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
       if (stats?.on) stats.add('out', path, Buffer.byteLength(body), Buffer.byteLength(r.text))
       if (!probe) noteReach(host, null)
       return r
     } catch (e) {
       // its node is starting (unproved): not unreachable, and not to be logged as if it were
       if (e instanceof StartingError) throw Object.assign(new StartingError(`${host} at ${target}: its node is starting`), { reason: `${target}: its node is starting` })
-      // reason: why the machine can't be reached, without its name (peers shows it next to the name)
-      const reason = e instanceof PinError ? `${target} is answered by a different machine (not ${host}'s key)`
+      // reason: why the machine can't be reached, without its name (peers shows it next to the name).
+      // A shut gate is what a stranger gets, and what a node gives one: no nattermatic node there, or
+      // a member that hasn't heard of a removal (its key) we have, which catches up when it greets us
+      const reason = e instanceof GateError ? `${target} did not open its gate: no nattermatic node there, or one that has not heard of the latest removal yet`
+        : e instanceof PinError ? `${target} is answered by a different machine (not ${host}'s key)`
         : e instanceof ProtoError ? e.message
         : `${target}: ${errMsg(e)}${netHint(e)}`
       if (!probe) noteReach(host, reason)
@@ -216,7 +219,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const accept = new Map([...roster.members.values()].map(m => [m.fp, m.publicKey]))
     let r
     try {
-      r = await authedRequest({ addr, method: 'POST', path: '/v1/hello', body: JSON.stringify(helloBody()), headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept, dks: roster.dks, timeout }, MAX_REQ)
+      r = await authedRequest({ addr, method: 'POST', path: '/v1/hello', body: JSON.stringify(helloBody()), headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept, dks: roster.tagDks(now()), timeout }, MAX_REQ)
     } catch (e) { throw new Error(e instanceof PinError ? `${addr}: not a machine on this network` : `${addr}: ${errMsg(e)}`) }
     if (stats?.on) stats.add('out', '/v1/hello', Buffer.byteLength(JSON.stringify(helloBody())), Buffer.byteLength(r.text))
     const m = roster.members.get(r.peerFp)

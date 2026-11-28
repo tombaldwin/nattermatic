@@ -91,7 +91,13 @@ the same membership from the same records.
   few new addresses at a time. The
   discovery key is replaced whenever a machine is removed. A replaced key still opens other
   members' gates, and gets beacons answered, for 14 days, so a machine that was offline during a
-  removal can catch up. After that, it needs a new invite.
+  removal can catch up. After that, it needs a new invite. A machine opening another's gate shows
+  two keys: its newest, and the oldest it holds that is still within those 14 days, so it can reach
+  a machine that has missed any number of removals since then (and a removed machine shows nothing
+  it didn't already hold). The cost: a machine removed in the last 14 days, squatting an address a
+  member dials, can tell that the connection comes from a member of the network (before, only for
+  the next three removals). It learns no more than that, and it could already open members' gates
+  for those 14 days, which tells it more.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
   processes that can read this machine's private key (your user) get in, and a program squatting

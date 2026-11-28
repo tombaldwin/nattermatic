@@ -84,12 +84,15 @@ other machines). After the down time the nodes restart, their sessions reconnect
 must arrive: lost (should be 0), catch-up time after restart, arrival distribution.
 
 **removal**: the founder removes one machine, and every other node is polled until it no longer
-lists it; then the rest (`--remove`, default 5%) in one burst, measured the same way. The two differ:
-each removal rotates the discovery key, and a client's gate tags cover only its newest `GATE_TAGS`
-(4) keys, so after four or more removals in quick succession the remover cannot open the gate of a
-node that has not heard of any of them, and those nodes learn of the removals only when they next
-greet someone who has (within a hello period). Finally a probe message from a removed machine must
-not arrive, and one from a member must.
+lists it; then the rest (`--remove`, default 5%) in one burst, measured the same way. The two
+differed: each removal rotates the discovery key, and up to 0.4.6 a client's gate tags covered only
+its newest four keys, so after four or more removals in quick succession the remover could not open
+the gate of a node that had not heard of any of them (it answered 404, logged as "answered by a
+different machine"), and those nodes learned of the removals only when they next greeted someone
+who had (within a hello period). A client now tags its newest key and its oldest still in grace
+(`gateTags` in src/crypto.js), which opens the gate of a node at any key in between, so a burst
+should spread like a single removal. Finally a probe message from a removed machine must not
+arrive, and one from a member must.
 
 ## What the first runs found (0.4.6, one Mac, 10 cores)
 

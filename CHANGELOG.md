@@ -7,6 +7,15 @@
   machines that started together (a whole network after a power cut, or a scale test) drift apart
   instead of all greeting every other machine at the same moment, when a message sent then had to
   wait behind the round. Nothing else about the rounds changes.
+- **Removing several machines at once spreads as fast as removing one.** Each removal replaces the
+  network's discovery key, and a machine opening another's gate showed only its newest four keys, so
+  after four removals in quick succession it could not open the gate of a machine that had heard of
+  none of them: that machine answered as it does a stranger, the remover logged it as "answered by a
+  different machine", and the removals reached it only when it next greeted someone (up to a couple
+  of minutes). A machine now shows its newest key and the oldest it holds that is still within the
+  14-day grace period, which is held by any member that has missed removals since, however many. A
+  removed machine shows nothing it didn't hold already. A gate that stays shut is now logged as that:
+  no nattermatic node at the address, or one that hasn't heard of the latest removal yet.
 
 ## 0.4.6 — 2026-11-28
 

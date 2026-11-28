@@ -24,8 +24,9 @@ invite is open it presents the **invite key** instead (below). Clients don't pre
 the connection's TLS exporter (`EXPORTER-agentlink-auth`, 32 bytes):
 
 1. **Gate.** `GET /v1/auth` with `x-agentlink-gate`, which carries tags `HMAC(HMAC(dk, "agentlink-gate-1"), ekm)`
-   for the client's newest four discovery keys. A server that finds a tag for any discovery key it
-   has ever held replies `{fp, sig}`, where `sig` is its machine key signing
+   for the client's newest discovery key and the oldest it holds that is still within its 14-day grace
+   period (so a server that has missed any number of removals since still holds one of them). A
+   server that finds a tag for any discovery key it holds that is still in grace replies `{fp, sig}`, where `sig` is its machine key signing
    `["agentlink-auth-1","server",ekm]`. Without a matching tag, it gives the same 404 as any unknown path.
 2. **Check.** The client accepts only the fingerprint(s) it expected (for `call`, the member the
    roster names for the host it's dialling; for `identify`, any member) with a valid signature.

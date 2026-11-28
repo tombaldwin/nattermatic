@@ -9,7 +9,7 @@ import { nodeAction, Local, StaleError } from '../../src/local.js'
 import { PROTO } from '../../src/tls.js'
 import { signEnvelope, verifyEnvelope, sealBeacon, openBeacon, newDiscoveryKey, randomToken, gateTags, gateOk, proveAuth, checkAuth, signRecord } from '../../src/crypto.js'
 import { newIdentity, fingerprint, certDer } from '../../src/cert.js'
-import { Roster, recordBudget } from '../../src/roster.js'
+import { Roster, recordBudget, DK_GRACE_MS } from '../../src/roster.js'
 import { invitePrompt } from '../../src/setup.js'
 
 test('normHost adds .local to bare names and normalises case', () => {
@@ -89,6 +89,34 @@ test('the gate opens for any of the network\'s discovery keys, on that connectio
   assert.ok(!gateOk(dks, ekm, gateTags([newDiscoveryKey()], ekm)), 'another network')
   assert.ok(!gateOk(dks, ekm, undefined) && !gateOk(dks, ekm, 'x'.repeat(1000)))
   assert.ok(!gateTags(dks, ekm).includes(dks[0]) && gateTags(dks, ekm) !== gateTags(dks, crypto.randomBytes(32)), 'tags reveal nothing stable')
+  // a client tags its newest key and its oldest within grace: a server at any key in between holds the oldest
+  const many = Array.from({ length: 12 }, newDiscoveryKey)
+  for (let k = 1; k <= many.length; k++) assert.ok(gateOk(many.slice(0, k), ekm, gateTags(many, ekm)), `a server that stopped at key ${k} of ${many.length}`)
+  assert.ok(gateOk(many, ekm, gateTags(many.slice(0, 1), ekm)), 'a server far ahead of the client')
+  assert.ok(!gateOk(many.slice(0, 3), ekm, gateTags(many.slice(-4), ekm)), 'the newest four alone would not do (what 0.4.x tags)')
+  assert.equal(gateTags(many, ekm).split(',').length, 2)
+  assert.equal(gateTags(many.slice(0, 1), ekm).split(',').length, 1, 'one key: one tag')
+})
+
+test('gate: a machine that missed a burst of removals is still opened by the remover, and opens its gate', () => {
+  const f = newIdentity(), ids = Array.from({ length: 8 }, newIdentity)
+  const r = Roster.genesis(f, 'f.local')
+  for (const [i, id] of ids.entries()) r.add(f, `m${i}.local`, id.cert)
+  const behind = new Roster({ net: r.net, records: r.records })      // hears nothing while the founder removes six
+  for (const id of ids.slice(0, 3)) r.remove(f, id.fp)
+  const partly = new Roster({ net: r.net, records: r.records })      // heard of three of them
+  for (const id of ids.slice(3, 6)) r.remove(f, id.fp)
+  assert.equal(r.dks.length, 7, 'six removals: six new keys')
+  const ekm = crypto.randomBytes(32)
+  for (const s of [behind, partly]) {
+    assert.ok(gateOk(s.gateDks(), ekm, gateTags(r.tagDks(), ekm)), 'the remover opens its gate (before, only the newest four keys were tagged, so four removals in a round shut it out)')
+    assert.ok(gateOk(r.gateDks(), ekm, gateTags(s.tagDks(), ekm)), 'and it opens the remover\'s')
+  }
+  assert.ok(!gateOk(behind.gateDks(), ekm, gateTags(r.dks.slice(-4), ekm)), 'what tagging the newest four did')
+  // the oldest key tagged is well inside the grace window, so a server whose clock is up to an hour ahead still counts it
+  r.dkAt[1] = Date.now() - DK_GRACE_MS + 1800_000
+  assert.equal(r.gateDks().length, 7, 'the first key still opens this gate for half an hour')
+  assert.deepEqual(r.tagDks(), r.dks.slice(1), 'but is not the one tagged: the next is')
 })
 
 test('identity proofs are bound to the connection and to a role', () => {

@@ -96,14 +96,19 @@ export const randomToken = (bytes = 18) => {
 const gateKey = dk => crypto.createHmac('sha256', Buffer.from(dk, 'base64')).update('agentlink-gate-1').digest()
 /** @param {string} dk @param {Buffer} ekm */
 const gateTag = (dk, ekm) => crypto.createHmac('sha256', gateKey(dk)).update(ekm).digest('base64url')
-const GATE_TAGS = 4
+const GATE_TAGS = 4                    // tags read from a header (0.4.x clients send the newest four keys')
 
 /**
  * Tags proving we hold the network's discovery key, for one connection (`ekm`: its TLS exporter).
- * The newest few keys, so a node that missed a removal (and its key rotation) still recognises us.
+ * `dks` are the keys still in their grace period, oldest first (see Roster.tagDks). Two are tagged:
+ * the newest, for a node that is up to date or ahead of us, and the oldest, for one that has missed
+ * removals (each removal brings a new key). A node's gate takes any key it holds that is still in
+ * grace, so whatever it missed, it holds our oldest if it heard of anything since that key came in.
+ * (Tagging the newest few, as before, left a node that missed that many removals in one round shut
+ * to the remover until it came to the remover itself.)
  * @param {string[]} dks oldest first @param {Buffer} ekm
  */
-export const gateTags = (dks, ekm) => dks.slice(-GATE_TAGS).reverse().map(dk => gateTag(dk, ekm)).join(',')
+export const gateTags = (dks, ekm) => [...new Set([dks[dks.length - 1], dks[0]])].filter(dk => dk !== undefined).map(dk => gateTag(dk, ekm)).join(',')
 
 /**
  * Does `header` hold a tag for one of `dks`? Old keys count too: they only let a client learn which

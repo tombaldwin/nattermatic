@@ -774,8 +774,7 @@ const SCENARIOS = {
     const k = opts.removeN || Math.max(1, Math.round(nodes.length * 0.05))
     const gone = pick(nodes.slice(1).filter(n => n.running), k)
     const rest = nodes.filter(n => n.running && !gone.includes(n) && n !== founder)
-    // one machine first: the usual case. Each removal rotates the discovery key, and a client's gate
-    // tags cover only its newest few keys (GATE_TAGS in src/crypto.js), so a burst of removals is its own case
+    // tags up to 0.4.6 covered only its newest four keys, so a burst of removals is its own case (see docs/scale.md)
     const t0 = now()
     await founder.local.req('POST', '/local/remove', { host: gone[0].host })
     log(`founder removed ${gone[0].host}; waiting for ${rest.length} nodes to drop it`)
@@ -810,7 +809,7 @@ const SCENARIOS = {
     const out = { removed: gone.map(n => n.host), single, burst: burst ? { removed: gone.length - 1, removeCallMs: removeMs, ...burst } : null, droppedByAll: prop, removedProbeStatuses: probes, removedMessagesDelivered: leaked, controlDelivered: controlArrived, controlStatus: control.status }
     log(`removed machines' messages delivered: ${leaked}; a member's: ${controlArrived}`)
     if (burst && burst.allMs === null) hit('removal', 'burstDroppedByAllMs', null, 300_000, `${burst.missing.length} nodes still list a removed machine`)
-    else if (burst && burst.allMs > 60_000) hit('removal', 'burstDroppedByAllMs', burst.allMs, 60_000, `${gone.length - 1} removals in ${removeMs} ms: more than GATE_TAGS key rotations at once, and the remover cannot open the others' gates until they come to it`)
+    else if (burst && burst.allMs > 60_000) hit('removal', 'burstDroppedByAllMs', burst.allMs, 60_000, `${gone.length - 1} removals in ${removeMs} ms: several key rotations at once (see docs/scale.md on removal)`)
     if (leaked) hit('removal', 'removedMessagesDelivered', leaked, 0, 'a removed machine\'s message was accepted')
     if (!controlArrived) hit('removal', 'controlDelivered', 0, 1, 'a member\'s message did not arrive after the removal')
     return out

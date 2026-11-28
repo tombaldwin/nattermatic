@@ -75,7 +75,7 @@ test("another machine's node that is starting: not unreachable, and its address 
     const q = new Proxy({}, { get: (_, k) => k === 'upsertPeer' ? { run: (/** @type {string} */ h, /** @type {string} */ a) => { if (a) rows.set(h, { host: h, addr: a }); return { changes: 1 } } } : noop })
     const peers = createPeers(/** @type {any} */ ({
       cfg: { host: 'a.test', port: 7777, routes: {}, peers: [] }, me: newIdentity(),
-      roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], records: [] },
+      roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], tagDks: () => [], records: [] },
       q, peerRow: (/** @type {string} */ h) => rows.get(h), allPeers: () => [...rows.values()], now: () => clock, log: (/** @type {unknown[]} */ ...a) => logs.push(a.join(' ')),
       isSelf: (/** @type {string} */ h) => h === 'a.test', member: (/** @type {string} */ h) => h === B.host ? B : undefined,
       removedHost: () => false, adoptSelfAlias: () => false, mergeRoster: () => false, kick: () => {},

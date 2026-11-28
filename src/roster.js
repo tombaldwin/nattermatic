@@ -42,6 +42,9 @@ const MAX_DROPPED = 50                 // adds that didn't count, kept per remov
 // a replaced discovery key still opens other members' gates for this long, so a machine that was
 // offline during a removal can catch up; after that it needs a new invite
 export const DK_GRACE_MS = 14 * 86400_000
+// the oldest key a connection is tagged with is in grace by this much, so a machine whose clock is
+// ahead of ours by up to this still counts it as in grace (see gateTags)
+const DK_SKEW_MS = 3600_000
 // how many records a node will take in from one member, in a burst and then per minute (#9). Rosters
 // are some tens of records, so this only slows a member that sends thousands of new ones to make us
 // check their signatures; what's left over is offered again at the next exchange
@@ -167,6 +170,9 @@ export class Roster {
   gateDks(now = Date.now()) {
     return this.dks.filter((_, i) => i === this.dks.length - 1 || this.dkAt[i + 1] > now - DK_GRACE_MS)
   }
+
+  /** Discovery keys to tag a connection to another member with (gateTags takes the newest and the oldest): the ones in grace with time to spare. */
+  tagDks(now = Date.now()) { return this.gateDks(now + DK_SKEW_MS) }
 
   /** May member `by` remove member `fp`? (only machines that joined after it) @param {string} by @param {string} fp */
   canRemove(by, fp) {
