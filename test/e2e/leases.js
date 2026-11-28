@@ -34,7 +34,13 @@ await run(async () => {
     assert.ok(fs.existsSync(path.join(ROOT, 'a', `hold-${process.pid}`)), 'the heartbeat\'s mark for the holding session')
     // the winner releases it: the one waiting hears, if it asked (s2 asked; s1 may have lost without asking)
     assert.match(await winner.call('release', { resource: 'testdb' }), /^Released/)
-    if (loser === s2) await pushed(s2, /testdb@a\.test is free now/)
+    if (loser === s2) {
+      // s2 waited: it is next in line, so the resource is held for it a while, and only it may claim it
+      await pushed(s2, /testdb@a\.test is free now/)
+      assert.equal(spawnSync(EXE, [...PRE, 'lease', 'check', 'testdb@a.test'], { env: envFor('b') }).status, 1, 'held for the one waiting')
+      assert.match(await s2.call('claim', { resource: 'testdb', note: 'seeding' }), /^Claimed testdb@a\.test/)
+      assert.match(await s2.call('release', { resource: 'testdb' }), /^Released/)
+    }
     assert.equal(spawnSync(EXE, [...PRE, 'lease', 'check', 'testdb@a.test'], { env: envFor('b') }).status, 0, 'and now it is free')
     await waitFor(() => !fs.existsSync(path.join(ROOT, 'a', `hold-${process.pid}`)), 3000, 'the mark to go')
     await s1.close(); await s2.close()
