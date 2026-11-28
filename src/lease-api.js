@@ -71,6 +71,7 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     return {
       ok: flag('ok'), renewed: flag('renewed'), released: flag('released'), broken: flag('broken'), same_name: flag('same_name'), notify: flag('notify'), gone: flag('gone'),
       lease,
+      ...(Number.isSafeInteger(r?.place) && r.place > 0 && r.place <= 1000 ? { place: r.place } : {}),
       ...(body.op === 'list' ? { host: auth, leases: (Array.isArray(r?.leases) ? r.leases.slice(0, 1000) : []).map((/** @type {unknown} */ l) => cleanLease(l, auth)).filter(Boolean) } : {}),
     }
   }

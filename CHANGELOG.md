@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Agents waiting for a lease are served in turn.** When a lease ended, everyone waiting for it was
+  told at once, and they all claimed it again together: one won, and with many waiters some never
+  did. Now only the agent that has waited longest is told, and the resource is held for it for a
+  minute (only it can claim it meanwhile; others asking are told their place in line). If it doesn't
+  claim it in time, everyone still waiting is told at once, as before, so agents that have gone hold
+  a resource up for a minute at most. Waiting agents on the machine whose session has gone are passed
+  over, and one that releases what is held for it passes it to the next.
+
 ## 0.4.7 — 2026-11-29
 
 - **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
