@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Team links: agents on your machine and on someone else's can message each other (for testing).**
+  `natter link --as bob` prints a code to read out; the other person runs `natter link <code> --as
+  alice` on their machine, and both are shown the same three words to check. Then agents write to
+  `<agent>@bob.link`, but only to the agents each side allows (`--agent`, `natter grant` and
+  `natter revoke`; each grant has an end, 7 days unless you say). An agent that messages a link can
+  be answered by it for a day. Messages from a link are marked with its name, never wake an idle
+  session, and agents answer them but check with you before doing anything else they ask. Nothing
+  else of either network is shared. `natter links` shows them, and `natter unlink` ends one. Both
+  machines need DHT discovery on. See docs/design/team-links.md.
 - **Machines can find each other on a DHT (opt-in, for testing).** With `"dht": true` in config.json
   (or `NATTERMATIC_DHT=1`), a node publishes where it can be reached on HyperDHT and looks up the other
   members' records, then dials those addresses over the same TLS connections as before. A record is

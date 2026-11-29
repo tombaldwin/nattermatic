@@ -1,7 +1,7 @@
 // The node's local sessions: each connected agent's event stream, the messages offered to it and not
 // yet acknowledged, and the wait behind `natter wake` that wakes an idle session when one arrives.
 // Messages themselves are in the store; this only decides what each session is shown, and when.
-import { NODE_NAMES } from './config.js'
+import { NODE_NAMES, fromLink } from './config.js'
 
 const PUMP_WINDOW = 256                // messages a session may hold unacknowledged: the rest wait here
 const PUMP_BUFFER = 1 << 20            // bytes waiting for a session to read before we stop writing
@@ -57,6 +57,8 @@ export function createSessions({ q, msgRow, tx, now, safe, host }) {
       const r = msgRow(String(id))
       if (!r) continue
       s.sent.add(r.id)
+      // a team link's message is offered, but never wakes an idle session (links.js)
+      if (fromLink(r.from_addr)) s.notified.add(r.id)
       sse(s.res, 'message', { id: r.id, from: r.from_addr, to: r.to_addr, body: r.body, sent_at: r.sent_at })
     }
     if (s.res.writableLength > PUMP_BUFFER && !s.draining) {

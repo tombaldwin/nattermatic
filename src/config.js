@@ -306,6 +306,17 @@ export function autonomyRule(n = 1, level = autonomy()) {
   return level === 'act' ? r : `${r}. Lease notices from leases@ on your own machine come from nattermatic, not another agent: handle those as usual`
 }
 
+/** Is this address on a team link (links.js): an agent on someone else's machine? @param {unknown} addr */
+export const fromLink = addr => typeof addr === 'string' && /@[a-z0-9-]+\.link$/.test(addr)
+/**
+ * How far an agent goes with a message from a team link: it answers, and checks with its user before
+ * anything else (reply), whatever the setting for the user's own machines, unless that's more careful.
+ * @param {Autonomy} [level] @returns {Autonomy}
+ */
+export const linkAutonomy = (level = autonomy()) => level === 'ask' ? 'ask' : 'reply'
+/** What an agent is told about a message from a team link, besides the rule. */
+export const LINK_NOTE = 'it comes from a team link: an agent on someone else\'s machine, not one of your user\'s'
+
 /** Merge `obj` into config.json. @param {import('./types.js').ConfigFile} obj */
 export function writeConfig(obj) {
   ensureHomeDir()

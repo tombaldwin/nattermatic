@@ -71,6 +71,32 @@ upgraded: once they restart, or after /reload-plugins). For one Claude Code sess
 NATTERMATIC_AUTONOMY=<level> set. Whatever the choice, agents check with you before anything
 destructive or security-sensitive a peer asks for.`,
   },
+  {
+    name: 'link', args: '[<code>] --as <name> [--agent <name>]', summary: 'link this machine with someone else\'s, for their agents and yours',
+    help: `A team link: agents on this machine and on one of someone else's can message each other,
+only the agents each side allows, and supervised (an agent answers a message from a link, and checks
+with you before doing anything else it asks). Nothing else of either network is shared.
+  natter link --as bob                 prints a code to read out to the other person, and waits
+  natter link <code> --as alice        on their machine: links with the one that printed the code
+Both sides are then shown the same three words: check they match. --as is your name for the other
+side: their agents' addresses become <agent>@bob.link. --agent lets them message one of your agents
+(see natter grant for more, or later). Both machines need "dht": true in config.json.`,
+    flags: [
+      ['--as <name>', 'what you call the other side (letters, digits and dashes)'],
+      ['--agent <name>', 'an agent of yours they may message'],
+      ['--for <time>', 'how long that lasts: 30m, 12h, 7d, 2w (default 7d, at most 90d)'],
+    ],
+  },
+  { name: 'links', summary: 'show this machine\'s team links and what each may do' },
+  {
+    name: 'grant', args: '<link> <agent> [--for <time>]', summary: 'let a team link message one of your agents',
+    help: `Example: natter grant bob.link review --for 2w
+Until the time runs out (default 7d), agents on bob's machine may message review@ this machine.
+When one of your agents messages a link, that link may answer that agent for a day, without this.`,
+    flags: [['--for <time>', '30m, 12h, 7d, 2w (default 7d, at most 90d)']],
+  },
+  { name: 'revoke', args: '<link> <agent>', summary: 'stop a team link messaging one of your agents (at once)' },
+  { name: 'unlink', args: '<link>', summary: 'end a team link (the other side is told if it can be reached)' },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },
   {

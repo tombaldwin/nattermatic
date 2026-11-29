@@ -13,7 +13,7 @@ const [first, ...rest] = process.argv.slice(2)
 const cmd = resolve(first)
 // Only these are flags; anything else (a message that happens to start with "--") is an argument,
 // and "--" ends the flags.
-const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as']
+const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'agent', 'for']
 const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check']
 /** @type {Record<string, any>} */
 const flags = {}
@@ -171,10 +171,56 @@ async function main() {
       else console.log('Sessions started before nattermatic was last upgraded keep their old behaviour until they restart (or /reload-plugins).')
       return
     }
+    case 'link': {
+      const { parseFor } = await import('../src/links.js')
+      if (pos.length > 1) throw new Error('usage: natter link [<code>] --as <name> [--agent <name>] [--for <time>]')
+      if (!flags.as) throw new Error('a link needs a name for the other side: --as <name> (their agents become <agent>@<name>.link)')
+      const forMs = flags.for ? parseFor(flags.for) : 0
+      if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
+      const local = await client()
+      const body = { name: flags.as, agents: flags.agent ? [flags.agent] : [], for_ms: forMs }
+      const done = (/** @type {any} */ r) => {
+        console.log(`Linked: ${r.host ? `${r.host}, ` : ''}now ${r.name} here. Check the other side shows these words: ${r.words}`)
+        const mine = (r.grants || []).map((/** @type {any} */ g) => g.agent)
+        console.log(mine.length ? `It may message ${mine.join(', ')} here (natter grant / revoke to change).` : `It may message none of your agents yet: natter grant ${r.name} <agent>`)
+        if (r.theirs) console.log(r.theirs.length ? `Your agents may message ${r.theirs.map((/** @type {any} */ g) => `${g.agent}@${r.name}`).join(', ')}.` : 'It lets your agents message none of its agents yet.')
+        console.log(`If the words don't match, end it now: natter unlink ${r.name}`)
+      }
+      if (pos.length) return done(await local.req('POST', '/local/link/join', { ...body, code: pos[0] }, '', 60_000))
+      const r = await local.req('POST', '/local/link', body)
+      console.log(`Read this code to the other person (it works once, for 10 minutes):\n\n    ${r.code}\n\nOn their machine they run:  natter link ${r.code} --as <their name for you>\nWaiting for them...`)
+      return done(await local.req('GET', '/local/link/wait', undefined, `?code=${encodeURIComponent(r.code)}`, 11 * 60_000))
+    }
+    case 'links': {
+      const { links } = await (await client()).req('GET', '/local/links')
+      if (!links.length) return console.log('No team links. Make one with: natter link --as <name>')
+      const day = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ')
+      for (const l of links) {
+        console.log(`${l.name}  (${l.host || 'unnamed machine'}, linked ${day(l.since)}${l.lastSeen ? `, last heard ${day(l.lastSeen)}` : ''}${l.lastError ? `; last try failed: ${l.lastError}` : ''})`)
+        console.log(`  may message here: ${l.out.length ? l.out.map((/** @type {any} */ g) => `${g.agent} (until ${day(g.until)}${g.reply ? ', a reply' : ''})`).join(', ') : 'none of your agents'}`)
+        console.log(`  lets you message: ${l.in.length ? l.in.map((/** @type {any} */ g) => `${g.agent}@${l.name}`).join(', ') : 'none of its agents'}`)
+      }
+      return
+    }
+    case 'grant': case 'revoke': {
+      const { parseFor } = await import('../src/links.js')
+      if (pos.length !== 2) throw new Error(`usage: natter ${cmd} <link> <agent>${cmd === 'grant' ? ' [--for <time>]' : ''}`)
+      const forMs = cmd === 'grant' && flags.for ? parseFor(flags.for) : 0
+      if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
+      const r = await (await client()).req('POST', '/local/link/grant', { link: pos[0], agent: pos[1], for_ms: forMs, revoke: cmd === 'revoke' })
+      const g = r.grants.find((/** @type {any} */ x) => x.agent === pos[1].toLowerCase())
+      return console.log(cmd === 'grant' ? `${r.name} may message ${pos[1]} here until ${new Date(g?.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer message ${pos[1]} here`)
+    }
+    case 'unlink': {
+      if (pos.length !== 1) throw new Error('usage: natter unlink <link>')
+      const r = await (await client()).req('POST', '/local/link/remove', { link: pos[0] })
+      return console.log(`ended the link with ${r.name}`)
+    }
     case 'who': {
       const p = await (await client()).req('GET', '/local/peers')
       console.log(`${p.self} (this machine): ${p.local.join(', ') || '(no agents)'}`)
       for (const r of p.remote) console.log(`${r.host}: ${r.online ? (r.sessions.join(', ') || '(no agents)') : `offline${r.error ? ` — ${r.error}` : ''}`}`)
+      for (const l of p.links ?? []) console.log(`${l.host} (team link): you may message ${l.agents.join(', ') || 'none of its agents'}`)
       return
     }
     case 'status':

@@ -166,4 +166,6 @@ export interface PeersReply {
   local: string[]
   /** error: why an offline machine couldn't be reached */
   remote: { host: string; online: boolean; sessions: string[]; error?: string }[]
+  /** team links (links.js): host is <name>.link; agents: what it says agents here may message */
+  links?: { host: string; agents: string[]; since: number }[]
 }

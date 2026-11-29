@@ -446,6 +446,8 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   async function dial(pub) {
     if (closed) throw new Error('DHT stopped')
     if (!RELAY_KEY.test(pub)) throw new Error('bad DHT key')
+    // a node that hasn't bootstrapped yet finds no one (a link made right after starting, say)
+    try { await dht.fullyBootstrapped() } catch {}
     const relay = pickRelay()
     const relayFirst = relay && now() - (needsRelay.get(pub) ?? -Infinity) < NEEDS_RELAY_MS
     try {
@@ -468,8 +470,27 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     }
   }
 
+  /** @type {Set<any>} servers listen() started (team links, pairing: links.js) */
+  const extra = new Set()
+  /**
+   * Take connections under the key from `seed` too (a team link's key for the hour, or a pairing
+   * code's), handed to `serve` as ours are. Returns a function that stops it.
+   * @param {Buffer} seed @returns {Promise<() => Promise<void>>}
+   */
+  async function listen(seed) {
+    if (closed) throw new Error('DHT stopped')
+    // a server started before the DHT has bootstrapped is announced to nobody, and so can't be found
+    try { await dht.fullyBootstrapped() } catch {}
+    const s = await listenOn(DHT.keyPair(seed))
+    extra.add(s)
+    return async () => { extra.delete(s); await s.close() }
+  }
+
   return {
     dial,
+    listen,
+    /** The HyperDHT key pair from a seed. @param {Buffer} seed */
+    keyPair: (/** @type {Buffer} */ seed) => DHT.keyPair(seed),
     /** HyperDHT's own counters: how it sees its NAT (randomized: a new port per destination), hole punches by kind, relay attempts and successes */
     dhtStats: () => ({ nat: { host: dht.host, port: dht.port, firewalled: dht.firewalled, randomized: dht.randomized }, punches: { ...dht.stats.punches }, relaying: { ...dht.stats.relaying }, relay: ownRelay ? { key: ownRelay.publicKey, ...ownRelay.relay.stats.pairings } : null }),
     announce: announceNow,
@@ -484,7 +505,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
       timers.forEach(clearInterval)
       if (soon) clearTimeout(soon)
       if (current) try { await dht.unannounce(current.topic, current.keyPair) } catch {}
-      for (const s of [server, ...retiring, ownRelay?.server]) if (s) try { await s.close() } catch {}
+      for (const s of [server, ...retiring, ...extra, ownRelay?.server]) if (s) try { await s.close() } catch {}
       try { await dht.destroy() } catch {}
     },
   }

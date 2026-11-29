@@ -28,6 +28,7 @@ import { createSessions } from './sessions.js'
 import { createInvites } from './invites.js'
 import { createPeers } from './peers.js'
 import { createMessages } from './messages.js'
+import { createLinks } from './links.js'
 import { createLeases, sessionId } from './leases.js'
 import { createStats } from './stats.js'
 import { parsePeer, normHost, machineName, sanitizeName, shQuote, validAddr, tailscaleNameAsync, localIPv4s, errMsg, ensureHomeDir, rosterPath, MAX_TTL_MS, VERSION } from './config.js'
@@ -36,6 +37,7 @@ const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity ch
 const MAX_NEWCOMER_REQ = 2 * MAX_ROSTER_BYTES   // a new member's first hello, read before it has proved its key
 const MAX_JOIN_CHAIN = 4               // add records an unknown client may submit (it, whoever added it, ...)
 const HELLO_EVERY = 120_000
+const MAX_PAIR_REQ = 16 << 10           // a pairing request (before anything is proved): a certificate and a few grants
 const DHT_KEEP_IDLE_MS = 60_000      // an idle connection through the DHT is kept this long (tls.js reuses it for 45 s)
 const HELLO_JITTER = 0.5               // each wait between rounds is drawn from HELLO_EVERY × (1 ± this)
 const PEER_FORGET_MS = 30 * 86400_000
@@ -93,6 +95,13 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const dhtServer = https.createServer(tlsOpts(newIdentity()), (req, res) => onRequest(req, res))
   dhtServer.keepAliveTimeout = DHT_KEEP_IDLE_MS
   dhtServer.on('tlsClientError', () => {})
+  /** @type {WeakSet<import('node:net').Socket>} connections that came through the DHT (pairing is only taken on these) */
+  const dhtSocks = new WeakSet()
+  dhtServer.on('secureConnection', s => dhtSocks.add(s))
+  /** @type {WeakMap<import('node:net').Socket, string>} connection -> the team link whose secret opened the gate (links.js) */
+  const linkSocks = new WeakMap()
+  /** @type {WeakMap<import('node:net').Socket, string>} ...and that has proved its machine key on it */
+  const linkAuthed = new WeakMap()
   if (stats.on) dhtServer.on('connection', countWire)
   await new Promise(/** @param {(v?: void) => void} resolve */ (resolve, reject) => {
     server.once('error', reject)
@@ -230,11 +239,18 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
+  // ---------- team links (see links.js): one of someone else's machines, and what it may do here ----------
+  const links = createLinks({
+    cfg, now, log, dht: () => dht,
+    taken: h => isSelf(h) || roster.byHost.has(h),
+    deliverIn: u => messages.acceptLinked(u),
+  })
+
   // ---------- messages (see messages.js) ----------
   const messages = createMessages({
     cfg, q, roster, me, now, log, tx, msgRow, isSelf, member, peerRow, allPeers, selfAliases, adoptSelfAlias,
     hub, call, hello, resolveName, notMember, nameOf, contested, knownPeers,
-    leaseNotice: (h, name, body) => leases.inbound(h, name, body),
+    leaseNotice: (h, name, body) => leases.inbound(h, name, body), links,
   })
   const { accept, kick, flush, routeFor, removedHost, localSend, takeIn, fullError } = messages
   leases.migrate()     // now that a notice can be sent: what an older version left behind
@@ -281,7 +297,9 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         return { host: h, online: true, sessions: sessionNames(r.sessions) }
       } catch (e) { return { host: h, online: false, sessions: [], error: /** @type {any} */ (e).reason || errMsg(e) } }
     }))
-    return { self: cfg.host, local: [...sessions.keys()], remote }
+    // team links: the agents each lets agents here message (what it told us; it decides)
+    const linked = links.list().map(l => ({ host: l.name, agents: l.in.map(g => g.agent), since: l.since }))
+    return { self: cfg.host, local: [...sessions.keys()], remote, ...(linked.length ? { links: linked } : {}) }
   }
 
   const hostOfFp = (/** @type {string} */ fp) => roster.members.get(fp)?.host ||
@@ -379,8 +397,14 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     // Anyone else gets the same 404 as for any unknown path.
     if (p === '/v1/auth') {
       const ekm = sock.getProtocol() === 'TLSv1.3' ? exporterOf(sock) : null
-      if (!ekm || !gateOk(roster.gateDks(), ekm, req.headers['x-agentlink-gate'])) return reply(res, 404, { error: 'not found' })
-      gated.add(sock)
+      if (!ekm) return reply(res, 404, { error: 'not found' })
+      if (gateOk(roster.gateDks(), ekm, req.headers['x-agentlink-gate'])) gated.add(sock)
+      else {
+        // a team link's machine, with the link's own secret: it learns who we are, and may use /v1/link/* only
+        const l = links.gate(ekm, req.headers['x-agentlink-gate'])
+        if (!l) return reply(res, 404, { error: 'not found' })
+        linkSocks.set(sock, l.fp)
+      }
       return reply(res, 200, { fp: me.fp, sig: proveAuth(me.key, 'server', ekm), proto: PROTO })
     }
     // ---- joining (an invite token is the credential) ----
@@ -407,9 +431,17 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       })
       return
     }
+    // pairing a team link (links.js): the code is the credential, so only through the DHT, where the
+    // code's key was announced; a wrong one ends every pairing under way
+    if (p === '/v1/link/pair' && req.method === 'POST' && dhtSocks.has(sock)) {
+      let d = null
+      try { d = JSON.parse(await readBody(req, MAX_PAIR_REQ)) } catch {}
+      const out = links.pairIn(sock, req.headers['x-agentlink-link'], d)
+      return out ? reply(res, 200, out) : reply(res, 404, { error: 'not found' })
+    }
     const joining = req.method === 'POST' && p === '/join'
     // request bodies are read only for joins (small) and for clients past the gate
-    if (!joining && !gated.has(sock)) return reply(res, 404, { error: 'not found' })
+    if (!joining && !gated.has(sock)) return linkSocks.has(sock) ? handleLink(req, res, p, sock) : reply(res, 404, { error: 'not found' })
 
     // ---- identity, step 2: the client signs the same connection's exporter with its machine key ----
     let clientFp = authed.get(sock) || ''
@@ -496,6 +528,32 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     return reply(res, 404, { error: 'not found' })
   }
 
+  /**
+   * A team link's machine (past the gate with its link's secret): it proves the machine key it linked
+   * with, on this connection, and then may deliver to agents it's allowed to, tell us what it allows
+   * us, or end the link. Nothing else here answers it.
+   * @param {http.IncomingMessage} req @param {Res} res @param {string} p @param {import('node:tls').TLSSocket} sock
+   */
+  async function handleLink(req, res, p, sock) {
+    const l = links.byFp(String(linkSocks.get(sock)))
+    if (!l) return reply(res, 404, { error: 'not found' })              // ended since
+    if (linkAuthed.get(sock) !== l.fp) {
+      const [fp = '', sig] = String(req.headers['x-agentlink-auth'] || '').split('.')
+      if (fp !== l.fp || !checkAuth(links.pubOf(l), 'client', exporterOf(sock), sig)) return reply(res, 403, { error: 'not the machine this link was made with' })
+      linkAuthed.set(sock, l.fp)
+    }
+    if (req.method !== 'POST' || !p.startsWith('/v1/link/')) return reply(res, 404, { error: 'not found' })
+    /** @type {any} */
+    let d = {}
+    try { d = JSON.parse(await readBody(req, MAX_REQ) || '{}') } catch { return reply(res, 400, { error: 'bad JSON' }) }
+    switch (p) {
+      case '/v1/link/deliver': return reply(res, 200, links.deliver(l, d?.messages))
+      case '/v1/link/grants': links.theirGrants(l, d?.grants); return reply(res, 200, { ok: true })
+      case '/v1/link/bye': links.ended(l); return reply(res, 200, { ok: true })
+    }
+    return reply(res, 404, { error: 'not found' })
+  }
+
   /** @param {http.IncomingMessage} req @param {Res} res @param {URL} u @param {string} p @param {Record<string, any>} d */
   async function handleLocal(req, res, u, p, d) {
     switch (`${req.method} ${p}`) {
@@ -535,6 +593,19 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         return reply(res, 200, await localSend(d))
       case 'GET /local/peers':
         return reply(res, 200, await localPeers())
+      // ---- team links (links.js): people's own commands, never an agent tool ----
+      case 'POST /local/link':
+        return reply(res, 200, await links.start({ name: d.name, agents: d.agents, forMs: d.for_ms }))
+      case 'GET /local/link/wait':
+        return reply(res, 200, await links.wait(u.searchParams.get('code')))
+      case 'POST /local/link/join':
+        return reply(res, 200, await links.join({ code: d.code, name: d.name, agents: d.agents, forMs: d.for_ms }))
+      case 'GET /local/links':
+        return reply(res, 200, { links: links.list() })
+      case 'POST /local/link/grant':
+        return reply(res, 200, links.grant(d.link, d.agent, d.revoke ? null : Number(d.for_ms) || 0))
+      case 'POST /local/link/remove':
+        return reply(res, 200, await links.remove(d.link))
       case 'GET /local/history': {
         const limit = Math.max(1, Math.min(Math.floor(Number(u.searchParams.get('limit'))) || 20, 200))
         const rows = q.history.all(sanitizeName(u.searchParams.get('name')), limit)
@@ -549,6 +620,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
           pending: db.prepare(`SELECT id,to_addr,role,attempts,replicated,last_error FROM messages WHERE state='pending' ORDER BY sent_at LIMIT 20`).all(),
           ...(stats.on ? { stats: stats.snapshot(), rss: process.memoryUsage().rss } : {}),
           // DHT discovery, when on: whether it's running (HyperDHT loaded) and what was announced last
+          ...(links.list().length ? { links: links.list().map(l => ({ name: l.name, lastSeen: l.lastSeen, lastError: l.lastError })) } : {}),
           ...(cfg.dht ? { dht: { running: !!dht, announced: dht?.announced()?.addrs ?? null, via: peers.viaDht(), ...(dht ? dht.dhtStats() : {}) } } : {}),
         })
       case 'POST /local/invite': {
@@ -621,7 +693,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: conn => dhtServer.emit('connection', conn), onPeer: ({ fp, host, addrs, pub }) => {
     const m = roster.members.get(fp)
     if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs, pub)
-  } }).then(d => { if (closing) void d?.stop(); else dht = d }) : null
+  } }).then(d => { if (closing) void d?.stop(); else { dht = d; void links.listenAll() } }) : null
 
   const leaseEvery = Number(process.env.NATTERMATIC_LEASE_SWEEP_MS) || 15_000
   /** @type {Set<string>} lease passes under way */
@@ -657,6 +729,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     stopHellos()
     hub.closeAll()
     discovery?.stop()
+    void links.stop()
     // unannouncing on the public DHT takes a round trip or two: wait for it a little, so a machine that
     // stops cleanly isn't still announced for the 20 minutes the DHT keeps an announcement
     const dhtStopped = dhtReady ? Promise.race([dhtReady.then(() => dht?.stop()), new Promise(r => setTimeout(r, 2000))]) : Promise.resolve()

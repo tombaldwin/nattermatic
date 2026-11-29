@@ -146,7 +146,7 @@ export function closeIdle() { for (const [name, e] of idle) { clearTimeout(e.tim
 class Stale extends Error {}
 
 /** An agent whose one connection is TLS over a stream it's given, not a TCP connection it makes. */
-class StreamAgent extends https.Agent {
+export class StreamAgent extends https.Agent {
   /** @param {import('node:https').AgentOptions} opts @param {import('node:stream').Duplex} stream */
   constructor(opts, stream) { super(opts); this.stream = stream }
   /** @param {any} options */

@@ -55,10 +55,14 @@ const backoff = (/** @type {number} */ n) => Math.min(BACKOFF_MAX, 2000 * 2 ** M
  *   contested: ReturnType<typeof import('./peers.js').createPeers>['contested'],
  *   knownPeers: () => string[],
  *   leaseNotice?: (fromHost: string, toName: string, body: string) => string | null,
- * }} o leaseNotice: a message from leases@ another member, for a session here: the notice this node
+ *   links?: {
+ *     has: (host: string) => boolean, hosts: () => string[],
+ *     send: (host: string, envs: Envelope[]) => Promise<{ results?: Record<string, string>, refused?: Record<string, string>, full?: string[] }>,
+ *   },
+ * }} o links: team links (links.js): addresses <agent>@<name>.link go to them; leaseNotice: a message from leases@ another member, for a session here: the notice this node
  *   writes for it in its own words (see leases.js inbound), or null to deliver the message as it is
  */
-export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSelf, member, peerRow, allPeers, selfAliases, adoptSelfAlias, hub, call, hello, resolveName, notMember, nameOf, contested, knownPeers, leaseNotice = () => null }) {
+export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSelf, member, peerRow, allPeers, selfAliases, adoptSelfAlias, hub, call, hello, resolveName, notMember, nameOf, contested, knownPeers, leaseNotice = () => null, links }) {
   const { pump } = hub
   const dueRows = (/** @type {unknown[]} */ rows) => /** @type {DueRow[]} */ (rows)
 
@@ -241,6 +245,62 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
   }
 
   /**
+   * A message a team link delivered for a session here (links.js has checked the link may send it, and
+   * made its addresses: from <agent>@<link>.link). Kept as this machine's record of it, signed by this
+   * machine, since nothing else vouches for it here. Returns as accept does.
+   * @param {Omit<Envelope, 'sig'>} u
+   * @returns {'live' | 'queued' | 'full' | 'expired' | null}
+   */
+  function acceptLinked(u) {
+    if (u.expires_at <= now()) return 'expired'
+    if (Buffer.byteLength(u.body) > MAX_MSG) return null
+    let to
+    try { to = parseAddr(u.to, cfg.host) } catch { return null }
+    const body = /** @type {any} */ (u.body).toWellFormed().replaceAll('\0', '\uFFFD')
+    const had = msgRow(u.id)
+    if (!had && full(cfg.host, to.name)) return 'full'
+    /** @type {Envelope} */
+    const e = { ...u, body, sig: signEnvelope(me.key, { ...u, body }) }
+    if (!store(e, cfg.host, to.name, 'inbox', 'queued')) return null
+    if (had) return 'queued'                       // sent again (its answer was lost): already here
+    q.claim.run(cfg.host, to.name, now(), e.id)
+    const live = hub.awake(to.name)
+    pump(to.name)
+    return live ? 'live' : 'queued'
+  }
+
+  /**
+   * What a link answered for messages handed to it: each one delivered, refused (no grant: it's told
+   * why, and not tried again), or to try again later.
+   * @param {string} host @param {MessageRow[] | Envelope[]} batch
+   * @param {{ results?: Record<string, string>, refused?: Record<string, string>, full?: string[] }} res
+   */
+  function linkAnswered(host, batch, res) {
+    const results = res.results || {}, refused = res.refused || {}
+    const noRoom = new Set(Array.isArray(res.full) ? res.full : [])
+    tx(() => {
+      for (const r of batch) {
+        const row = msgRow(r.id)
+        if (results[r.id]) q.forwarded.run(now(), r.id)
+        else if (refused[r.id]) q.failed.run(`refused by ${host}: ${String(refused[r.id]).slice(0, 200)}`, now(), r.id)
+        else q.retry.run(now() + backoff(row?.attempts ?? 0), noRoom.has(r.id) ? `no room on ${host} for now` : `${host} didn't take it`, now(), r.id)
+      }
+    })
+  }
+
+  /** Hand rows to team link `host`. @param {string} host @param {DueRow[]} rows */
+  async function handOverLink(host, rows) {
+    if (!links) return
+    for (const batch of batches(rows)) {
+      try { linkAnswered(host, batch, await links.send(host, batch.map(envOf))) } catch (err) {
+        const rest = rows.slice(rows.findIndex(r => r.id === batch[0].id))
+        tx(() => { for (const r of rest) q.retry.run(now() + backoff(r.attempts), errMsg(err), now(), r.id) })
+        return
+      }
+    }
+  }
+
+  /**
    * Rows still to hand over, in request-sized batches, read as they're needed: a machine that doesn't
    * answer costs one batch, however much is waiting for it.
    * @param {DueRow[]} rows @returns {Generator<MessageRow[]>}
@@ -326,7 +386,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       const t = now()
       q.expire.run(t, t)
       // every name we can put a machine to
-      const known = [cfg.host, ...selfAliases, ...knownPeers(), ...allPeers().filter(p => member(p.alias_of || '')).map(p => p.host)]
+      const known = [cfg.host, ...selfAliases, ...knownPeers(), ...allPeers().filter(p => member(p.alias_of || '')).map(p => p.host), ...(links?.hosts() ?? [])]
       for (const row of q.due.all(t, t, JSON.stringify(known.filter(h => !busy.has(h))))) {
         if (delivering >= FLUSH_HOSTS) break
         const host = String(row.to_host)
@@ -350,6 +410,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
 
   /** @param {string} host @param {DueRow[]} rows */
   async function deliver(host, rows) {
+    if (links?.has(host)) return handOverLink(host, rows)
     const dest = await routeFor(host)
     if (dest === 'self') { if (isSelf(host)) adoptSelfAlias(host); return }
     if (!dest) {
@@ -442,6 +503,8 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     if (!d.to) throw httpErr(400, 'recipient required (name@host)')
     let to
     try { to = parseAddr(d.to, cfg.host) } catch (e) { throw httpErr(400, `bad recipient "${d.to}": ${errMsg(e)}`) }
+    if (links?.has(to.host)) return linkSend(fromName, to, body, d)
+    if (to.host.endsWith('.link') && !member(to.host)) throw httpErr(404, `${to.host} isn't a link of this machine's (natter links shows them; natter link makes one)`)
     // address it to the machine's member name if we can tell (e.g. desk.tailnet.ts.net -> desk.local)
     if (!isSelf(to.host) && !member(to.host)) {
       const r = await routeFor(to.host).catch(() => null)
@@ -521,8 +584,43 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     return { id: e.id, to: e.to, status }
   }
 
+  /**
+   * A send to an agent on a team link's machine: tried at once, and queued here if the link can't be
+   * reached. The link decides whether it takes it (its grants): a refusal is final, and says why.
+   * @param {string} fromName @param {{ name: string, host: string }} to @param {string} body @param {{ ttl_ms?: unknown }} d
+   */
+  async function linkSend(fromName, to, body, d) {
+    if (!links) throw httpErr(404, `${to.host} isn't a link of this machine's`)
+    if (full(to.host, to.name)) throw fullError(`${to.name}@${to.host}`)
+    /** @type {Omit<Envelope, 'sig'>} */
+    const u = { id: crypto.randomUUID(), from: `${fromName}@${cfg.host}`, to: `${to.name}@${to.host}`, body, sent_at: now(), expires_at: now() + (Number(d.ttl_ms) > 0 ? Math.min(Number(d.ttl_ms), cfg.ttlMs) : cfg.ttlMs) }
+    /** @type {Envelope} */
+    const e = { ...u, sig: signEnvelope(me.key, u) }
+    inFlight.add(e.id)
+    q.insert.run(e.id, e.from, e.to, to.host, to.name, e.body, e.sent_at, e.expires_at, e.sig, 'outbox', 'pending', now() + IN_FLIGHT_MS, now())
+    let err = ''
+    try {
+      /** @type {NodeJS.Timeout | undefined} */
+      let wait
+      const res = await Promise.race([
+        links.send(to.host, [e]),
+        new Promise((_, reject) => { wait = setTimeout(() => reject(new Error('no answer yet')), SEND_WAIT_MS) }),
+      ]).finally(() => clearTimeout(wait))
+      linkAnswered(to.host, [e], /** @type {any} */ (res))
+    } catch (x) {
+      err = errMsg(x)
+      q.retry.run(now() + backoff(0), err, now(), e.id)
+    } finally { inFlight.delete(e.id) }
+    const r = msgRow(e.id)
+    if (!r) throw httpErr(500, 'message vanished from the store')
+    const status = r.state === 'forwarded' ? `delivered to ${to.host}, a team link: ${to.name} there will get it`
+      : r.state === 'failed' ? `FAILED: ${r.last_error}`
+      : `${to.host} (a team link) ${err ? `unreachable (${err})` : 'had no room for it yet'}; queued — will deliver when it can`
+    return { id: e.id, to: e.to, status }
+  }
+
   /** @param {string} to */
   const fullError = to => httpErr(429, `not sent: too many messages are waiting for ${to}, or this machine's message store is full. Try again once they've been read`)
 
-  return { envOf, removedHost, full, accept, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
+  return { envOf, removedHost, full, accept, acceptLinked, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
 }
