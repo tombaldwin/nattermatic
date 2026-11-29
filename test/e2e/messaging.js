@@ -136,7 +136,7 @@ await run(async () => {
     await startNode('d')
     for (const p of ['/v1/auth', '/v1/sessions', '/health', '/local/status', '//', '///', 'http://']) assert.equal(await outsiderGet(NODES.b, p), 404, `${p} tells outsiders nothing`)
     assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'b', 'node.log'), 'utf8'), /request error/, 'and costs nothing in the log')
-    await assert.rejects(memberPost('b', '/v1/hello', { records: OTHER_NET.records }, IDS.d, OTHER_NET.dks), /not the expected machine/, 'another network: not let through the gate')
+    await assert.rejects(memberPost('b', '/v1/hello', { records: OTHER_NET.records }, IDS.d, OTHER_NET.dks), /gate did not open/, 'another network: not let through the gate')
     assert.equal((await memberPost('b', '/v1/hello', { records: OTHER_NET.records }, IDS.d)).status, 403, 'a non-member key, even holding the discovery key and its own records')
     assert.match(cli('d', 'send', 'bob@b.test', 'intruder'), /unreachable/, 'a configured peer is queued (it may be offline)')
     await sleep(500)
@@ -157,7 +157,7 @@ await run(async () => {
       for (const x of [s, up]) x.on('error', () => { s.destroy(); up.destroy() })
     })
     await new Promise(r => relay.listen(EXTRA_PORTS[0], '127.0.0.1', r))
-    await assert.rejects(memberPost('b', '/v1/sessions', {}, TESTER, NET.dks, `127.0.0.1:${EXTRA_PORTS[0]}`), /not the expected machine/)
+    await assert.rejects(memberPost('b', '/v1/sessions', {}, TESTER, NET.dks, `127.0.0.1:${EXTRA_PORTS[0]}`), /gate did not open/, 'the tags are for another connection: the gate stays shut')
     relay.close()
   })
 
@@ -234,7 +234,7 @@ await run(async () => {
     tlsImp.on('tlsClientError', () => {})
     await new Promise(r => tlsImp.listen(NODES.b, '127.0.0.1', r))
     let out = await cliAsync('a', 'send', 'bob@b.test', SECRET_BODY)
-    assert.match(out, /b\.test unreachable \(.*different machine/)
+    assert.match(out, /b\.test unreachable \(.*gate did not open/, "a stranger answering 404 is a shut gate")
     await stopNode('a'); await startNode('a')            // startup: hello to every member, retry everything
     await sleep(3000)
     await new Promise(r => tlsImp.close(r))

@@ -19,7 +19,7 @@
 // of that with one record: see replay.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey } from './crypto.js'
+import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, tagKeys } from './crypto.js'
 import { fingerprint, certDer } from './cert.js'
 import { normHost, machineName, writeAtomic } from './config.js'
 
@@ -42,6 +42,9 @@ const MAX_DROPPED = 50                 // adds that didn't count, kept per remov
 // a replaced discovery key still opens other members' gates for this long, so a machine that was
 // offline during a removal can catch up; after that it needs a new invite
 export const DK_GRACE_MS = 14 * 86400_000
+// the oldest key a connection is tagged with is in grace by this much, so a machine whose clock is
+// ahead of ours by up to this still counts it as in grace (see gateTags)
+const DK_SKEW_MS = 3600_000
 // how many records a node will take in from one member, in a burst and then per minute (#9). Rosters
 // are some tens of records, so this only slows a member that sends thousands of new ones to make us
 // check their signatures; what's left over is offered again at the next exchange
@@ -166,6 +169,14 @@ export class Roster {
   /** Discovery keys that open this node's gate: the current one, and ones replaced recently. */
   gateDks(now = Date.now()) {
     return this.dks.filter((_, i) => i === this.dks.length - 1 || this.dkAt[i + 1] > now - DK_GRACE_MS)
+  }
+
+  /** Discovery keys to tag a connection to another member with (see tagKeys); "in grace" with time to spare. */
+  tagDks(now = Date.now()) {
+    const cutoff = now + DK_SKEW_MS - DK_GRACE_MS
+    let i = 0
+    while (i < this.dks.length - 1 && !(this.dkAt[i + 1] > cutoff)) i++   // the first key gateDks(now + skew) keeps
+    return tagKeys(this.dks, this.dks.slice(i, i + 1))
   }
 
   /** May member `by` remove member `fp`? (only machines that joined after it) @param {string} by @param {string} fp */

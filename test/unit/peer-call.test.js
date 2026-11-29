@@ -13,13 +13,15 @@ import { TimeoutError } from '../../src/errors.js'
 /**
  * A member machine that proves its key, then answers each request with `answer`.
  * @param {(path: string, res: import('node:http').ServerResponse) => void} answer
+ * @param {{ gate?: boolean }} [o] gate: false, and it answers the gate with a 404, as a node does for a stranger
  */
-async function member(answer) {
+async function member(answer, { gate = true } = {}) {
   const id = newIdentity()
   /** @type {string[]} */
   const asked = []
   const s = https.createServer({ key: id.key, cert: id.cert, minVersion: 'TLSv1.3' }, (req, res) => {
     const p = String(req.url)
+    if (p === '/v1/auth' && !gate) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{"error":"not found"}') }
     if (p === '/v1/auth') {
       const ekm = exporterOf(/** @type {import('node:tls').TLSSocket} */ (req.socket))
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -37,7 +39,7 @@ async function member(answer) {
   const noop = { run: () => ({ changes: 0 }), get: () => undefined, all: () => [] }
   const peers = createPeers(/** @type {any} */ ({
     cfg: { host: 'a.test', port: 7777, routes: { [B.host]: `127.0.0.1:${port}` }, peers: [] }, me: newIdentity(),
-    roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], records: [] },
+    roster: { members: new Map([[B.fp, B]]), byHost: new Map([[B.host, B]]), dks: [], tagDks: () => [], records: [] },
     q: new Proxy({}, { get: () => noop }), peerRow: () => undefined, allPeers: () => [], now: () => Date.now(),
     log: (/** @type {unknown[]} */ ...a) => logs.push(a.join(' ')),
     isSelf: (/** @type {string} */ h) => h === 'a.test', member: (/** @type {string} */ h) => h === B.host ? B : undefined,
@@ -86,6 +88,15 @@ test('no answer in time: a TimeoutError, with why the machine could not be reach
     await assert.rejects(m.peers.call(m.host, 'GET', '/v1/sessions', undefined, { timeout: 300 }),
       (/** @type {any} */ e) => e instanceof TimeoutError && /b\.test at 127\.0\.0\.1:\d+: timed out/.test(e.message) && /timed out/.test(e.reason))
     assert.ok(m.logs.some(l => /cannot reach b\.test: .*timed out/.test(l)), 'logged as unreachable')
+  } finally { m.s.closeAllConnections(); m.s.close() }
+})
+
+test('a gate that stays shut is reported as that, not as a different machine answering', async () => {
+  const m = await member((p, res) => reply(res, 200), { gate: false })
+  try {
+    await assert.rejects(m.peers.call(m.host, 'GET', '/v1/sessions'), (/** @type {any} */ e) => /gate did not open/.test(e.reason) && /missed removals/.test(e.reason) && !/different machine/.test(e.reason))
+    assert.deepEqual(m.asked, [], 'nothing past the gate was sent')
+    assert.ok(m.logs.some(l => /cannot reach b\.test: .*gate did not open/.test(l)), m.logs.join('\n'))
   } finally { m.s.closeAllConnections(); m.s.close() }
 })
 

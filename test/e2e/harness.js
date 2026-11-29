@@ -15,7 +15,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { newIdentity } from '../../src/cert.js'
 import { Roster } from '../../src/roster.js'
-import { signEnvelope, sealBeacon } from '../../src/crypto.js'
+import { signEnvelope, sealBeacon, tagKeys } from '../../src/crypto.js'
 import { authedRequest, peerCertificate } from '../../src/tls.js'
 import { Local } from '../../src/local.js'
 import { readIdentity, VERSION } from '../../src/config.js'
@@ -127,7 +127,7 @@ async function ensureNode(n) { if (!running(n)) await startNode(n) }
  * `dks`: the discovery keys we hold; `addr`: where to connect (default: n's port).
  */
 async function memberPost(n, p, obj, as = TESTER, dks = NET.dks, addr = `127.0.0.1:${NODES[n]}`) {
-  const r = await authedRequest({ addr, method: 'POST', path: p, body: JSON.stringify(obj), identity: as, accept: new Map([[IDS[n].fp, crypto.createPublicKey(IDS[n].key)]]), dks, timeout: 10_000 })
+  const r = await authedRequest({ addr, method: 'POST', path: p, body: JSON.stringify(obj), identity: as, accept: new Map([[IDS[n].fp, crypto.createPublicKey(IDS[n].key)]]), dks: tagKeys(dks, dks), timeout: 10_000 })   // tagged as a node tags them (dks: every key, oldest first)
   return { status: r.status, data: JSON.parse(r.text) }
 }
 function envelope(to, body, extra = {}, key = TESTER.key) {
