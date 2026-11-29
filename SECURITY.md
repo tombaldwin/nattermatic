@@ -109,18 +109,20 @@ the same membership from the same records.
   the key meets the same gate. When no hole can be punched, a connection can go through a blind relay
   (a member's, or one configured), which passes on encrypted traffic it can't read. See
   docs/design/dht-discovery.md for what DHT nodes and relays can see.
-- **Team links (being tested).** One of your machines can be linked with one of someone else's
-  (`natter link`). A short code read out from one person to the other is stretched with scrypt. Each
-  side proves it knows the code on the TLS connection the two machines make through the DHT, and each
-  signs that connection with its machine key. A wrong code ends every pairing under way, a code works
-  once and lasts 10 minutes, and both people are shown the same three words to compare. Afterwards
-  each side listens on a DHT key that changes every hour and that only the two machines can work out.
-  The link's machine gets past the gate with the link's own secret, never the network's key. It must
-  then prove the key it linked with, and it can use the link's routes only: it is never a member.
-  The machine that gives a grant enforces it, so it can deliver only to the agents it was allowed, and
-  a revoke takes effect at once. Its messages are marked as from `<agent>@<name>.link`, and agents are
-  told to answer them and check with their user before anything else.
-  See docs/design/team-links.md.
+- **Team links (being tested).** Your network can be linked with someone else's (`natter link`). A
+  short code read out from one person to the other is stretched with scrypt. Each side proves it
+  knows the code on the TLS connection the two machines make through the DHT, signs that connection
+  with its machine key, and shows it's a member of the network it names, by that network's own
+  signed records. A wrong code ends every pairing under way, a code works once and lasts 10 minutes,
+  and both people are shown the same three words to compare. Each network's share of the link's key
+  comes from its own discovery key, so a removal on either side brings a new key the removed machine
+  can't work out, and the side that removed it tells the other at once. A connection under a link's
+  key must prove the key of a current member of the linked network, by a copy of its member list
+  kept up to date over the link, checked on every request, and it can use the link's routes only:
+  it is never a member. The machine that delivers enforces the grants, so a link can message only
+  the agents it was allowed. Its messages are marked as from `<agent>@<machine>.<name>.link`, and
+  agents are told to answer them and check with their user before anything else. See
+  docs/design/team-links.md.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
   processes that can read this machine's private key (your user) get in, and a program squatting
@@ -179,8 +181,9 @@ the same membership from the same records.
 
 - **A team link's code can be taken by whoever hears it first.** Someone who overhears it can pair
   in its place within its 10 minutes. The real other side then can't pair, and the confirmation words
-  won't match: end it with `natter unlink`. Removing a machine from your network doesn't end its team
-  links: the person on the other side has to unlink it.
+  won't match: end it with `natter unlink`. A linked network learns your member list (machine names
+  and keys), and trusts any machine you add. A machine you remove can still reach a machine of a
+  linked network that hasn't heard of the removal yet, for a minute or two.
 
 - **Members are trusted.** Any member can invite machines, and a machine can remove the ones that
   joined after it. A compromised member could quietly add extra machines before you remove it.

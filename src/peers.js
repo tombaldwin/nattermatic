@@ -37,11 +37,13 @@ const MAX_PUSH = 200                   // records new since we were last in step
  *   stats?: ReturnType<typeof import('./stats.js').createStats>,
  *   findMore?: () => void,
  *   dial?: (pub: string) => Promise<import('node:stream').Duplex>,
- * }} o kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js);
+ *   linkSync?: { digest: () => string, state: () => unknown[], merge: (s: unknown) => boolean },
+ * }} o linkSync: what this network knows about its team links (links.js), carried in hellos to and from
+ *   members whenever the two machines' digests differ; kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js);
  *   findMore: a member can't be reached where we thought: look it up on the DHT, if that's on (see dht.js);
  *   dial: a connection through the DHT to the member taking connections under a key (see dht.js)
  */
-export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats, findMore, dial }) {
+export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats, findMore, dial, linkSync }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
   // A hello carries the roster's digest. Up to 0.4.6 it carried the whole roster, both ways, every
   // round: per node that grows as N², across the network as N³. Now a member whose node has shown it
@@ -58,6 +60,21 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   const peersSent = new Map()
   /** @param {string} host @param {any} d a hello or a reply to one */
   const noteDigesting = (host, d) => { if (typeof d?.digest === 'string') digesting.add(host); else digesting.delete(host) }
+  /** @type {Map<string, string>} host -> the digest of its team links it last told us */
+  const linksSeen = new Map()
+  /** What a hello or a reply to `host` carries about team links: our digest, and the whole if it last said another. @param {string} host @param {unknown} [theirs] */
+  function linksFor(host, theirs = linksSeen.get(host)) {
+    if (!linkSync) return {}
+    const digest = linkSync.digest()
+    const state = linkSync.state()
+    return { links_digest: digest, ...(theirs !== digest && (state.length || typeof theirs === 'string') ? { links: state } : {}) }
+  }
+  /** Take in what a member's hello or reply says about team links. @param {string} host @param {any} d */
+  function linksFrom(host, d) {
+    if (!linkSync || typeof d?.links_digest !== 'string') return
+    if (Array.isArray(d.links)) linkSync.merge(d.links)
+    linksSeen.set(host, d.links_digest)
+  }
   /** Our addresses for `host`, unless it has them already (sent in the last hour, unchanged). @param {string} host */
   function peersFor(host) {
     const peers = shareablePeers(), of = sha256(JSON.stringify(peers)), last = peersSent.get(host)
@@ -73,15 +90,15 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   function helloTo(host) {
     const was = inStep.get(host)
     const fresh = was ? roster.records.filter(r => !was.has(recId(r))) : []
-    if (!digesting.has(host) || fresh.length > MAX_PUSH) return { full: true, body: { ...helloBody(), peers: peersFor(host) ?? shareablePeers() } }
-    return { full: false, body: { peers: peersFor(host), version: VERSION, digest: roster.digest(), ...(fresh.length ? { records: fresh } : {}) } }
+    if (!digesting.has(host) || fresh.length > MAX_PUSH) return { full: true, body: { ...helloBody(), peers: peersFor(host) ?? shareablePeers(), ...linksFor(host) } }
+    return { full: false, body: { peers: peersFor(host), version: VERSION, digest: roster.digest(), ...(fresh.length ? { records: fresh } : {}), ...linksFor(host) } }
   }
   /**
    * Our answer to a member's hello `d` (merged already): the whole roster to a node that sent no
    * digest; to one that did, our digest, and the records only if they differ. @param {string} host @param {any} d
    */
   function helloReply(host, d) {
-    const base = { host: cfg.host, version: VERSION }
+    const base = { host: cfg.host, version: VERSION, ...linksFor(host, d?.links_digest) }
     if (typeof d?.digest !== 'string') return { ...base, peers: shareablePeers(), records: roster.records }
     const digest = roster.digest()
     if (d.digest === digest) inStep.set(host, roster.ids)
@@ -466,6 +483,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   function greeted(host, d) {
     if (q.wake.run(host).changes) kick()
     noteDigesting(host, d)
+    linksFrom(host, d)
     mergeRoster(d.records, member(host)?.fp ?? host)
     learnPeers(d.peers)
     noteVersion(host, d.version)
@@ -487,6 +505,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
         r = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500 })
       }
       noteDigesting(host, r)
+      linksFrom(host, r)
       // in step now, or as we were when we sent it (we have taken in more since: they go next time)
       if (r.digest === roster.digest()) inStep.set(host, roster.ids)
       else if (r.digest === sentDigest) inStep.set(host, sentIds)

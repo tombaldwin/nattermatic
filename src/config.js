@@ -307,7 +307,7 @@ export function autonomyRule(n = 1, level = autonomy()) {
 }
 
 /** Is this address on a team link (links.js): an agent on someone else's machine? @param {unknown} addr */
-export const fromLink = addr => typeof addr === 'string' && /@[a-z0-9-]+\.link$/.test(addr)
+export const fromLink = addr => typeof addr === 'string' && /@[a-z0-9.-]+\.link$/.test(addr)
 /**
  * How far an agent goes with a message from a team link: it answers, and checks with its user before
  * anything else (reply), whatever the setting for the user's own machines, unless that's more careful.

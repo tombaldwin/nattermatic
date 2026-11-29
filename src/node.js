@@ -37,7 +37,7 @@ const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity ch
 const MAX_NEWCOMER_REQ = 2 * MAX_ROSTER_BYTES   // a new member's first hello, read before it has proved its key
 const MAX_JOIN_CHAIN = 4               // add records an unknown client may submit (it, whoever added it, ...)
 const HELLO_EVERY = 120_000
-const MAX_PAIR_REQ = 16 << 10           // a pairing request (before anything is proved): a certificate and a few grants
+const MAX_PAIR_REQ = MAX_ROSTER_BYTES + (64 << 10)   // a pairing request (after its code is proved), or a linked network's member list
 const DHT_KEEP_IDLE_MS = 60_000      // an idle connection through the DHT is kept this long (tls.js reuses it for 45 s)
 const HELLO_JITTER = 0.5               // each wait between rounds is drawn from HELLO_EVERY × (1 ± this)
 const PEER_FORGET_MS = 30 * 86400_000
@@ -181,6 +181,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     tell: (to, body) => { localSend({ from: 'leases', to, body, queued: true }, true).catch(e => log(`could not tell ${to} about a lease: ${errMsg(e)}`)) },
   })
   const budget = recordBudget()
+  /** @type {() => void} set once team links are up (below) */
+  let rotateLinks = () => {}
   /**
    * Merge membership records; persist if anything changed. Records from a member (`from`, its
    * fingerprint) count against its allowance, so it can't make us check thousands of signatures a
@@ -196,7 +198,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     const dkWas = roster.dk
     if (!roster.merge(records)) return false
     try { roster.save() } catch (e) { log('could not save the roster:', errMsg(e)) }
-    if (roster.dk !== dkWas) void dht?.announce()   // a removal: our record moves to the new key's topic at once
+    // a removal: our record moves to the new key's topic at once, and our links get new keys (links.js)
+    if (roster.dk !== dkWas) { void dht?.announce(); rotateLinks() }
     return true
   }
 
@@ -236,15 +239,22 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, mergeRoster,
     removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, stats, findMore: () => dht?.lookupSoon(),
     dial: cfg.dht ? pub => dht ? dht.dial(pub) : Promise.reject(new Error('DHT not running')) : undefined,
+    // what this network knows about its team links goes from machine to machine with the hellos
+    linkSync: { digest: () => links.digest(), state: () => links.state(), merge: s => links.merge(s) },
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let linksHello
   // ---------- team links (see links.js): one of someone else's machines, and what it may do here ----------
   const links = createLinks({
-    cfg, now, log, dht: () => dht,
+    cfg, roster, now, log, dht: () => dht,
     taken: h => isSelf(h) || roster.byHost.has(h),
     deliverIn: u => messages.acceptLinked(u),
+    // what we know about links changed: our other machines hear of it with a hello round, soon
+    changed: () => { clearTimeout(linksHello); linksHello = setTimeout(() => void helloAll(), 1000); linksHello.unref?.() },
   })
+  rotateLinks = () => links.rotated()
 
   // ---------- messages (see messages.js) ----------
   const messages = createMessages({
@@ -298,7 +308,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       } catch (e) { return { host: h, online: false, sessions: [], error: /** @type {any} */ (e).reason || errMsg(e) } }
     }))
     // team links: the agents each lets agents here message (what it told us; it decides)
-    const linked = links.list().map(l => ({ host: l.name, agents: l.in.map(g => g.agent), since: l.since }))
+    const linked = links.list().map(l => ({ host: l.name, agents: l.in.map(g => g.address), since: l.since }))
     return { self: cfg.host, local: [...sessions.keys()], remote, ...(linked.length ? { links: linked } : {}) }
   }
 
@@ -403,7 +413,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         // a team link's machine, with the link's own secret: it learns who we are, and may use /v1/link/* only
         const l = links.gate(ekm, req.headers['x-agentlink-gate'])
         if (!l) return reply(res, 404, { error: 'not found' })
-        linkSocks.set(sock, l.fp)
+        linkSocks.set(sock, l.net)
       }
       return reply(res, 200, { fp: me.fp, sig: proveAuth(me.key, 'server', ekm), proto: PROTO })
     }
@@ -434,9 +444,12 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     // pairing a team link (links.js): the code is the credential, so only through the DHT, where the
     // code's key was announced; a wrong one ends every pairing under way
     if (p === '/v1/link/pair' && req.method === 'POST' && dhtSocks.has(sock)) {
+      // the proof (a header) first: nothing is read for a connection that doesn't know a code under way
+      const pairing = links.pairProof(sock, req.headers['x-agentlink-link'])
+      if (!pairing) return reply(res, 404, { error: 'not found' })
       let d = null
       try { d = JSON.parse(await readBody(req, MAX_PAIR_REQ)) } catch {}
-      const out = links.pairIn(sock, req.headers['x-agentlink-link'], d)
+      const out = links.pairIn(pairing, d)
       return out ? reply(res, 200, out) : reply(res, 404, { error: 'not found' })
     }
     const joining = req.method === 'POST' && p === '/join'
@@ -535,23 +548,24 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
    * @param {http.IncomingMessage} req @param {Res} res @param {string} p @param {import('node:tls').TLSSocket} sock
    */
   async function handleLink(req, res, p, sock) {
-    const l = links.byFp(String(linkSocks.get(sock)))
-    if (!l) return reply(res, 404, { error: 'not found' })              // ended since
-    if (linkAuthed.get(sock) !== l.fp) {
-      const [fp = '', sig] = String(req.headers['x-agentlink-auth'] || '').split('.')
-      if (fp !== l.fp || !checkAuth(links.pubOf(l), 'client', exporterOf(sock), sig)) return reply(res, 403, { error: 'not the machine this link was made with' })
-      linkAuthed.set(sock, l.fp)
-    }
+    const l = links.get(String(linkSocks.get(sock)))
+    if (!l || l.removed) return reply(res, 404, { error: 'not found' })              // ended since
     if (req.method !== 'POST' || !p.startsWith('/v1/link/')) return reply(res, 404, { error: 'not found' })
+    // the client signs this connection with its machine key: a member of the linked network, by our
+    // copy of its member list (checked again on every request, in links.handle). Its records come first
+    // if we don't know it yet: they prove themselves
+    const [fp = '', sig] = String(req.headers['x-agentlink-auth'] || '').split('.')
+    if (linkAuthed.get(sock) !== fp) {
+      const key = links.keyOf(l, fp)
+      if (key && !checkAuth(key, 'client', exporterOf(sock), sig)) return reply(res, 403, { error: 'not a machine of that network' })
+      if (!key && p !== '/v1/link/roster') return reply(res, 403, { error: 'not a machine of that network, as far as this machine knows', code: 'link-unknown-member' })
+      if (key) linkAuthed.set(sock, fp)
+    }
     /** @type {any} */
     let d = {}
-    try { d = JSON.parse(await readBody(req, MAX_REQ) || '{}') } catch { return reply(res, 400, { error: 'bad JSON' }) }
-    switch (p) {
-      case '/v1/link/deliver': return reply(res, 200, links.deliver(l, d?.messages))
-      case '/v1/link/grants': links.theirGrants(l, d?.grants); return reply(res, 200, { ok: true })
-      case '/v1/link/bye': links.ended(l); return reply(res, 200, { ok: true })
-    }
-    return reply(res, 404, { error: 'not found' })
+    try { d = JSON.parse(await readBody(req, p === '/v1/link/roster' ? MAX_PAIR_REQ : MAX_REQ) || '{}') } catch { return reply(res, 400, { error: 'bad JSON' }) }
+    const r = links.handle(l, linkAuthed.get(sock) ?? '', p, d)
+    return reply(res, r.status, r.body)
   }
 
   /** @param {http.IncomingMessage} req @param {Res} res @param {URL} u @param {string} p @param {Record<string, any>} d */
@@ -648,7 +662,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`removed ${m.host} (key ${shortFp(m.fp)}) from the network`)
         discovery?.announce()
-        void dht?.announce()
+        void dht?.announce(); links.rotated()
         setImmediate(peers.tellAll)
         return reply(res, 200, { removed: m.host })
       }
@@ -670,7 +684,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`compacted the member list: ${before} bytes to ${rosterStatus().bytes}`)
         discovery?.announce()
-        void dht?.announce()
+        void dht?.announce(); links.rotated()
         setImmediate(peers.tellAll)
         return reply(res, 200, { members: list, offline, before, ...rosterStatus() })
       }

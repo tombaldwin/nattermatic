@@ -1,14 +1,19 @@
 # Design: team links (Natterama stage 2, first version)
 
-Status: built on the `natterama` branch. It needs DHT discovery (`"dht": true`) on both machines.
+Status: built on the `natterama` branch. Machines that use links need DHT discovery (`"dht": true`).
 
 ## What it does
 
-A team link joins one of your machines with one of someone else's. Agents on the two machines can
-then message each other, but only the agents each side allows, and supervised. Nothing else of either
-home network is shared: not its member list, not its discovery key, and not where its other machines
-are. This follows Tailscale's node sharing (one machine, revocable), as the Natterama design doc
-suggests for a team link's default.
+A team link joins your network with someone else's. Agents on your machines and on theirs can then
+message each other, but only the agents each side allows, and supervised.
+
+A link belongs to the network, not to a machine:
+- Any of your machines can use it.
+- A machine you remove is cut off from every link at once.
+- A machine you invite again, or a new one, is on your links with nothing more to do.
+
+So leaving and coming back is easy, and only the person you linked with has to be trusted, not each
+laptop.
 
 ```
 alice$ natter link --as bob --agent review
@@ -17,108 +22,130 @@ Read this code to the other person (it works once, for 10 minutes):
     482-amber-lantern-quiet
 
 bob$ natter link 482 amber lantern quiet --as alice --agent helper
-Linked: alice-mbp.local, now alice.link here. Check the other side shows these words: otter maple drum
+Linked with the network of alice-mbp.local, now alice.link here. Check the other side shows these words: otter maple drum
 ```
 
-From then on, alice's agents write to `helper@bob.link`, and bob's to `review@alice.link`.
+From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper` on bob's machine
+`bobs-desk.local`. `helper@bob.link` reaches the machine bob linked from.
 
 ## Pairing
 
 - **The code** is a number and three words from a list of 256: about 34 bits. scrypt (N=2^15)
-  stretches it into two keys. `seed` gives the HyperDHT key that the first machine listens on for 10
+  stretches it into two keys. `seed` gives the HyperDHT key the first machine listens on for 10
   minutes. `auth` gives the proofs exchanged inside the connection.
-- **Finding the first machine:** the second machine dials the HyperDHT key from `seed`. The usual
-  TLS runs inside that connection, with a throwaway certificate as always. The second machine sends
-  `HMAC(auth, "client" ‖ exporter)`, then its machine certificate and its signature over the
-  exporter. The first machine answers with the same three things for itself, plus a fresh 32-byte
-  secret for the link.
-- **What each check gives:**
-  - Knowing the code shows that each side is the person the code was read to.
-  - The signatures bind each machine key to this TLS session.
-  - The three confirmation words (an HMAC of the exporter) let the two people check they talked to
-    each other, should the code have leaked.
+- **Inside the connection,** each machine sends four things: `HMAC(auth, role ‖ exporter)`, its
+  machine certificate and signature over the exporter, its network's member list (signed records),
+  and its share of the link key.
+- **Each side checks the other** before taking any of it:
+  - its proof of the code;
+  - its signature;
+  - that its certificate's key is a member of the network it names, by that network's own records,
+    checked as our own are.
+- **Both people are shown three words** from the exporter, to compare.
 - **Fail closed:**
-  - One wrong proof ends every pairing under way: an attacker gets one guess, not many.
+  - One wrong proof ends every pairing under way: an attacker gets one guess.
   - A code works once.
-  - Pairing is answered only on connections that came through the DHT.
-- **Offline guessing:** a third party who answers at the code's key can't fake the first proof, and
-  it isn't shown one until it has proved it knows the code. Only someone who already holds a code's
-  key can collect a proof to guess against. Guessing 34 bits through scrypt takes years on one core,
-  and the code is dead after 10 minutes. A PAKE (as magic-wormhole uses) would remove even that, and
-  is the next step if this matters.
+  - Pairing is answered only on connections that came through the DHT, and nothing is read until the
+    proof (a header) has checked out.
 
-## After pairing
+## The link key
 
-- **Keys:** each machine works out, from the link secret, a HyperDHT key of its own for every hour:
-  `keyPair(HMAC(HKDF(secret, "nattermatic-link-key-1"), epoch ‖ fp))`. It listens on its own key and
-  dials the other's.
-  - The previous hour's key keeps listening for 15 minutes.
-  - When dialling, the hours either side are tried too, in case the clocks disagree.
-  - Without the secret, nobody can tell the two machines' keys belong together, or link one hour's
-    key to the next.
-  - No record or topic is published: the other machine's key is enough to dial it.
-- **Inside the connection:** today's TLS and identity proofs, with the gate keyed to the link's
-  secret. The client tags only that secret, never the home discovery key.
-- **On the server:** a gate opened by a link's secret marks the connection as that link, and nothing
-  else.
-  - The client must then prove the machine key the link was made with.
-  - After that, only `/v1/link/deliver`, `/v1/link/grants` and `/v1/link/bye` answer it.
-  - It is never past the home gate, so it is never a member, and no member route answers it.
-- **Kept open:** connections are kept between requests (tls.js `reuse`), as for home connections
-  through the DHT.
+- **Each network has its own share:** `side = HMAC(home discovery key, link id)`. Every machine of
+  the network can work it out, and no other machine can.
+- **The two shares, swapped at pairing, combine into the link key K.** K opens the link's gate. From
+  it, each machine of either network has a HyperDHT key of its own for each hour:
+  `keyPair(HMAC(HKDF(K), epoch ‖ machine fp))`. Every machine listens on its own key and dials the
+  other network's machines, using its copy of their member list. Nothing is published.
+- **A removal at home brings a new discovery key**, so a new share and a new K. The removed machine
+  can't work them out:
+  - Your machines stop listening under the old K at once.
+  - The machine that made the removal greets every machine of every linked network straight away.
+    It dials under the old K, which they still listen on, and sends your new share and your member
+    list, which no longer has the removed machine.
+  - The machines it reaches switch to the new K and refuse the removed machine.
+  - Their other machines hear of your new share from them with their next greeting, and then stop
+    listening under the old K too.
+- **The same happens the other way** when they remove one of theirs.
+
+## Who's who
+
+- **Each network keeps a copy of the other's member list**, signed records checked as its own are.
+  It is brought up to date over the link whenever the digests differ.
+- **What a connection under K must do:**
+  - prove, on that connection, the machine key of a current member of the linked network;
+  - after that, use `/v1/link/*` only. It is never past the home gate, and never a member.
+- **Membership is checked on every request**, so a removal we've heard of cuts a machine off at once.
+- **A machine we don't know yet** (one just added on their side, or one that came back with a new
+  key) gets `link-unknown-member`. It then sends its network's records, which prove themselves, and
+  tries again.
+
+## Shared at home
+
+- **What travels between your machines:** what your network knows about its links (your name for each,
+  their share, the machine you paired with and its certificate, and the grants each way). It goes with
+  the usual greetings between your machines, whenever two machines' digests differ, and a change asks
+  for a greeting round within a second.
+- **How changes merge:** newer wins, field by field. Name and pairing go by when they last changed.
+  Their share goes by which of their discovery keys it is from. Each grant goes by when it was given
+  or revoked.
+- **Ending a link** leaves a record for 30 days, so every machine of yours hears of it.
+- **Their member list:** each of your machines keeps its own copy, and fetches it from the machine
+  you paired with the first time it needs it.
 
 ## Grants
 
-- **Kinds:** one so far, *may message `<agent>`*, each with an end (default 7 days, at most 90).
-  Leases come next: across networks they need lease notices and the authority's session checks to
-  travel over links.
-- **Enforced by the machine that gave them**, which keeps the list. So `natter revoke` takes effect
-  at once, and no revocation ever has to travel.
-  - The design doc proposed short grants renewed automatically, because there a grant is carried by
-    the machine that holds it, and can't be withdrawn while that machine is offline. Here the giver
-    checks every message, so the end date is simply what the person chose.
-  - The other side is told what it may do (`/v1/link/grants`), only to show it.
+- **Kinds:** one so far, *may message `<agent>` on `<machine>`*, each with an end (default 7 days, at
+  most 90). `natter grant` gives one for an agent on the machine where you run it.
+  - Leases come next: across networks they need lease notices and the authority's session checks to
+    travel over links.
+- **Enforced by the machine that delivers**, which checks every message. So a revoke takes effect
+  there as soon as that machine has heard of it: at once if it is that machine's own agent.
+  - The other network is told what it may do, only to show it.
 - **Reply grants:** when an agent here messages a link, that link may answer that agent for a day.
-  A conversation started on one side needs nothing more from the other.
-- **Limits:** 60 messages a minute per link (beyond that, the sender is asked to try again later),
-  the usual message size limits, and up to 64 links per machine.
+- **Limits:** 60 messages a minute per link to each machine, the usual message size limits, and up to
+  64 links per network.
 
 ## Supervised
 
-- **Stored as from `<agent>@<name>.link`.** `<name>` is the local name chosen at linking (a petname),
-  so the agent sees whose message it is. Neither side can choose the address its messages arrive
-  under.
-- **Wakes the agent, as any message does.** A link whose messages waited for someone to look would be
-  little use; what keeps it safe is what the agent is told, below, and what the link may send at all.
+- **Stored as from `<agent>@<machine>.<name>.link`.** `<name>` is the local name chosen at linking
+  (a petname). Neither side can choose the address its messages arrive under.
 - **The agent is told to answer only, and to check with its user before anything else**, whatever
   `natter autonomy` says for home, unless that setting is `ask`. The adapter says this in the
   channel's meta and in the inbox listing, outside the message, where no sender can write (mcp.js).
-- **No agent tool changes links.** Linking, granting and unlinking are people's commands only, and
-  the adapter's instructions say never to do any of them because an agent asked.
+- **It wakes the agent as any message does.** Messages that waited until someone looked would make a
+  link little use. What keeps link messages safe is what the agent is told, and which agents a link
+  may message at all.
+- **No agent tool changes links.** Linking, granting, revoking and unlinking are people's commands
+  only, and the adapter's instructions say never to do any of them because an agent asked.
 
 ## Threats
 
 - **Someone who overhears the code:** they could pair in place of the other person, within 10
   minutes and before them. The other person's attempt then fails ("nobody is waiting"), and the two
   sets of words won't match. `natter unlink` ends it.
-- **A linked machine:** it can message only the agents it was granted, at a limited rate, and only
-  in supervised mode.
-  - It learns nothing about the rest of your network.
-  - Its secret opens nothing but `/v1/link/*`.
-  - Another machine holding the secret but not the key fails the identity proof.
-  - It can end the link (`/v1/link/bye`), as either side may.
+- **A linked network:** it can message only the agents it was granted, at a limited rate, and only in
+  supervised mode.
+  - It learns your member list (machine names and keys), as you learn its list. That's what lets any
+    of your machines take part.
+  - It learns nothing else of your network: not your discovery key, not where your machines are
+    beyond what the DHT shows.
+  - A member it adds is trusted by the link, as your own members are by you. A link is between
+    people.
+- **A removed machine of either network:** it can't work out the new link key, so it can't find the
+  other network's machines on the DHT. Even under the old key, a machine that has heard of the
+  removal refuses it.
+  - It could still reach a machine of the other network that hasn't heard yet, until that machine's
+    next greeting from its own home (a minute or two). The machine that made the removal greets all
+    of theirs it knows at once, to keep that short.
 - **DHT nodes and relays:** they see that two IP addresses talk, when, and how much, as for home
   traffic through the DHT. They can't tell which link a key belongs to, or link one hour's key to the
   next.
-- **A stolen machine:** it holds its links' secrets. `natter unlink` on the other side ends a link
-  from there. Removing a machine from your home network doesn't end its team links yet: the person
-  it was linked with has to unlink it.
 
 ## Not yet
 
 - The lease grant.
-- Links that name a person (a person key) rather than a machine.
 - Company vouching.
-- A PAKE for the code.
-- A way to hand a link to another of your machines.
-- Telling the other side when you rename your local name for it.
+- A PAKE for the code: as magic-wormhole uses, it would remove even offline guessing by whoever holds
+  a code's key.
+- Narrower links: one machine only, as Tailscale's node sharing does. The grants already narrow what a
+  link may do.

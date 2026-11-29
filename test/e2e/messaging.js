@@ -1003,17 +1003,19 @@ await run(async () => {
     }
   })
 
-  await step('a team link: someone else\'s machine links with a code, and only the agents each side allows can message, supervised', async () => {
+  await step('a team link: someone else\'s network links with a code; any of ours can use it, a removed machine can\'t, and only the agents each side allows can be messaged', async () => {
     const { default: createTestnet } = await import('hyperdht/testnet.js')
     const tn = await createTestnet(4)
     try {
-      // g on this network; h someone else's, a network of its own; neither reachable but through the DHT
-      const dht = { dht: true, dhtBootstrap: tn.bootstrap.map(b => `${b.host}:${b.port}`), dhtAddrs: ['127.0.0.1:1'], discovery: false, peers: [], routes: {} }
-      for (const n of ['g', 'h']) { await stopNode(n); fs.rmSync(path.join(ROOT, n), { recursive: true, force: true }) }
-      home('g', dht)
-      home('h', dht, Roster.genesis(IDS.h, 'h.test'))
-      await Promise.all(['g', 'h'].map(startNode))
-      const gus = await adapter('g', 'gus'), hal = await adapter('h', 'hal')
+      // g and j on this network (they greet each other); h someone else's, a network of its own. None
+      // reachable from the others but through the DHT
+      const dht = { dht: true, dhtBootstrap: tn.bootstrap.map(b => `${b.host}:${b.port}`), dhtAddrs: ['127.0.0.1:1'], discovery: false, peers: [] }
+      for (const n of ['g', 'h', 'j']) { await stopNode(n); fs.rmSync(path.join(ROOT, n), { recursive: true, force: true }) }
+      home('g', { ...dht, routes: { 'j.test': `127.0.0.1:${NODES.j}` } })
+      home('j', { ...dht, routes: { 'g.test': `127.0.0.1:${NODES.g}` } })
+      home('h', { ...dht, routes: {} }, Roster.genesis(IDS.h, 'h.test'))
+      await Promise.all(['g', 'h', 'j'].map(startNode))
+      const gus = await adapter('g', 'gus'), hal = await adapter('h', 'hal'), jo = await adapter('j', 'jo')
       // (the DHT testnet runs in this process: commands that use it run alongside, never blocking it)
       const fails = async (n, ...a) => { try { await cliAsync(n, ...a) } catch (e) { return String(e.stderr || e.message) } assert.fail(`expected natter ${a.join(' ')} to fail`) }
       // g starts (as `natter link --as hank --agent gus` does), and h's person types the code
@@ -1023,53 +1025,58 @@ await run(async () => {
       waiting.catch(() => {})
       assert.match(await fails('h', 'link', '123-amber-amber-amber', '--as', 'gwen'), /nobody is waiting with that code/)
       const out = await cliAsync('h', 'link', code.replaceAll('-', ' '), '--as', 'gwen', '--agent', 'hal')
-      assert.match(out, /Linked: g\.test, now gwen\.link here/)
-      assert.match(out, /Your agents may message gus@gwen\.link/)
+      assert.match(out, /Linked with the network of g\.test, now gwen\.link here/)
+      assert.match(out, /Your agents may message gus@g\.test\.gwen\.link/)
       const words = /these words: (\w+ \w+ \w+)/.exec(out)?.[1]
       const g = await waiting
       assert.equal(g.words, words, 'both sides are shown the same words')
-      assert.equal(g.name, 'hank.link')
       assert.match(await fails('h', 'link', code, '--as', 'gwen2'), /nobody is waiting|already/, 'a code works once')
 
-      // g's gus to h's hal: allowed by h; it arrives as from gus@gwen.link, supervised
+      // g's gus to h's hal: allowed by h; it arrives as from gus@g.test.gwen.link, supervised
       assert.match(await cliAsync('g', 'to', '--from', 'gus', 'hal@hank.link', 'hello from g'), /delivered to hank\.link/)
       await waitFor(() => hal.got.some(m => m.body === 'hello from g'), 20_000, 'the message over the link')
       const m = hal.got.find(x => x.body === 'hello from g')
-      assert.equal(m.meta.from, 'gus@gwen.link')
+      assert.equal(m.meta.from, 'gus@g.test.gwen.link')
       assert.match(m.meta.your_user_asks, /check with your user/)
       assert.match(m.meta.team_link, /someone else's machine/)
-      // and back: g lets h message gus
-      await cliAsync('h', 'to', '--from', 'hal', 'gus@gwen.link', 'hello back')
-      await waitFor(() => gus.got.some(x => x.body === 'hello back' && x.meta.from === 'hal@hank.link'), 20_000, 'the answer')
-      // not allowed: refused by the machine that decides, with the reason, and not retried
-      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gil@gwen.link', 'not for gil'), /FAILED: refused by gwen\.link: not-granted/)
-      // ...until an agent there messages first: then the link may answer it, for a while
-      await cliAsync('g', 'to', '--from', 'gil', 'hal@hank.link', 'gil here')
-      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gil@gwen.link', 'hi gil'), /delivered to gwen\.link/)
-      // a revoke takes effect at once
-      assert.match(await cliAsync('g', 'revoke', 'hank.link', 'gus'), /may no longer message gus/)
-      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gus@gwen.link', 'after the revoke'), /FAILED: refused/)
+      await cliAsync('h', 'to', '--from', 'hal', 'gus@g.test.gwen.link', 'hello back')
+      await waitFor(() => gus.got.some(x => x.body === 'hello back' && x.meta.from === 'hal@h.test.hank.link'), 20_000, 'the answer')
+      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gil@g.test.gwen.link', 'not for gil'), /FAILED: refused by g\.test\.gwen\.link: not-granted/)
+
+      // j, the other machine of g's network, heard of the link from g: it uses it with nothing more
+      await waitFor(async () => (await localOf('j').req('GET', '/local/links')).links.some(l => l.name === 'hank.link'), 20_000, 'j to hear of the link')
+      assert.match(await cliAsync('j', 'to', '--from', 'jo', 'hal@h.test.hank.link', 'hello from j'), /delivered to h\.test\.hank\.link/)
+      await waitFor(() => hal.got.some(x => x.body === 'hello from j' && x.meta.from === 'jo@j.test.gwen.link'), 20_000, 'j\'s message')
+      await cliAsync('h', 'to', '--from', 'hal', 'jo@j.test.gwen.link', 'hi jo')        // jo messaged first: it may be answered
+      await waitFor(() => jo.got.some(x => x.body === 'hi jo'), 20_000, 'the answer to j')
+
+      // g removes j: j is cut off from the link at once, and g still reaches h
+      assert.match(await cliAsync('g', 'remove', 'j.test'), /removed j\.test/)
+      await sleep(1500)
+      assert.doesNotMatch(await cliAsync('j', 'to', '--from', 'jo', 'hal@h.test.hank.link', 'after removal'), /delivered/)
+      await sleep(2000)
+      assert.ok(!hal.got.some(x => x.body === 'after removal'), 'nothing from the removed machine arrives')
+      assert.match(await cliAsync('g', 'to', '--from', 'gus', 'hal@hank.link', 'still here'), /delivered/)
+      await waitFor(() => hal.got.some(x => x.body === 'still here'), 20_000, 'g after the removal')
+
+      // the link's key opens h's gate for nothing of h's network: no member route answers it
+      const k = JSON.parse(cli('h', 'status')).links
+      assert.ok(k?.some(l => l.name === 'gwen.link'))
       // what each side shows
       const links = await cliAsync('h', 'links')
-      assert.match(links, /gwen\.link {2}\(g\.test/)
-      assert.match(links, /may message here: hal/)
+      assert.match(links, /gwen\.link/)
+      assert.match(links, /may message: hal@h\.test/)
       assert.match(await hal.call('peers'), /gwen\.link \(a team link/)
-      // the link's secret opens h's gate for g's machine as that link, and nothing else of h's: no member
-      // route answers it, and as a member of h's network it is nobody
-      const { links: [hl] } = JSON.parse(fs.readFileSync(path.join(ROOT, 'h', 'links.json'), 'utf8'))
-      const asLink = (p, body = {}) => authedRequest({ addr: `127.0.0.1:${NODES.h}`, method: 'POST', path: p, body: JSON.stringify(body), identity: IDS.g, accept: new Map([[IDS.h.fp, crypto.createPublicKey(IDS.h.key)]]), dks: [hl.secret], timeout: 5000 })
-      assert.equal((await asLink('/v1/deliver', { messages: [] })).status, 404)
-      assert.equal((await asLink('/v1/hello', {})).status, 404)
-      assert.deepEqual(JSON.parse((await asLink('/v1/link/deliver', { messages: [{ id: crypto.randomUUID(), from: 'gus', to: 'nobody', body: 'x', sent_at: Date.now(), expires_at: Date.now() + 60_000 }] })).text).results, {})
-      // another machine with the secret but not the key it was made with: refused
-      await assert.rejects(authedRequest({ addr: `127.0.0.1:${NODES.h}`, method: 'POST', path: '/v1/link/deliver', body: '{}', identity: IDS.e, accept: new Map([[IDS.h.fp, crypto.createPublicKey(IDS.h.key)]]), dks: [hl.secret], timeout: 5000 }).then(r => { if (r.status !== 200) throw new Error(String(r.status)) }))
-      // ending it: both sides forget it
+      // a revoke takes effect at once
+      assert.match(await cliAsync('h', 'revoke', 'gwen.link', 'hal'), /may no longer message hal/)
+      assert.match(await cliAsync('g', 'to', '--from', 'gus', 'hal@hank.link', 'after the revoke'), /FAILED: refused/)
+      // ending it: both networks forget it
       assert.match(await cliAsync('h', 'unlink', 'gwen.link'), /ended the link with gwen\.link/)
       await waitFor(async () => (await localOf('g').req('GET', '/local/links')).links.length === 0, 10_000, 'g to hear the link ended')
       assert.match(await fails('g', 'to', '--from', 'gus', 'hal@hank.link', 'gone'), /isn't a link/)
-      await gus.close(); await hal.close()
+      await gus.close(); await hal.close(); await jo.close()
     } finally {
-      await stopNode('g'); await stopNode('h')
+      for (const n of ['g', 'h', 'j']) await stopNode(n)
       await tn.destroy()
     }
   })

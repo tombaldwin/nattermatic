@@ -180,10 +180,10 @@ async function main() {
       const local = await client()
       const body = { name: flags.as, agents: flags.agent ? [flags.agent] : [], for_ms: forMs }
       const done = (/** @type {any} */ r) => {
-        console.log(`Linked: ${r.host ? `${r.host}, ` : ''}now ${r.name} here. Check the other side shows these words: ${r.words}`)
+        console.log(`Linked with the network of ${r.host || 'that machine'}, now ${r.name} here. Check the other side shows these words: ${r.words}`)
         const mine = (r.grants || []).map((/** @type {any} */ g) => g.agent)
-        console.log(mine.length ? `It may message ${mine.join(', ')} here (natter grant / revoke to change).` : `It may message none of your agents yet: natter grant ${r.name} <agent>`)
-        if (r.theirs) console.log(r.theirs.length ? `Your agents may message ${r.theirs.map((/** @type {any} */ g) => `${g.agent}@${r.name}`).join(', ')}.` : 'It lets your agents message none of its agents yet.')
+        console.log(mine.length ? `Its agents may message ${mine.join(', ')} on this machine (natter grant / revoke to change).` : `Its agents may message none of yours yet: natter grant ${r.name} <agent>`)
+        if (r.theirs) console.log(r.theirs.length ? `Your agents may message ${r.theirs.map((/** @type {any} */ g) => g.address).join(', ')}.` : 'It lets your agents message none of its agents yet.')
         console.log(`If the words don't match, end it now: natter unlink ${r.name}`)
       }
       if (pos.length) return done(await local.req('POST', '/local/link/join', { ...body, code: pos[0] }, '', 60_000))
@@ -196,9 +196,10 @@ async function main() {
       if (!links.length) return console.log('No team links. Make one with: natter link --as <name>')
       const day = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ')
       for (const l of links) {
-        console.log(`${l.name}  (${l.host || 'unnamed machine'}, linked ${day(l.since)}${l.lastSeen ? `, last heard ${day(l.lastSeen)}` : ''}${l.lastError ? `; last try failed: ${l.lastError}` : ''})`)
-        console.log(`  may message here: ${l.out.length ? l.out.map((/** @type {any} */ g) => `${g.agent} (until ${day(g.until)}${g.reply ? ', a reply' : ''})`).join(', ') : 'none of your agents'}`)
-        console.log(`  lets you message: ${l.in.length ? l.in.map((/** @type {any} */ g) => `${g.agent}@${l.name}`).join(', ') : 'none of its agents'}`)
+        console.log(`${l.name}  (linked ${day(l.since)}${l.lastSeen ? `, last heard from here ${day(l.lastSeen)}` : ''}${l.lastError ? `; last try from here failed: ${l.lastError}` : ''})`)
+        console.log(`  its machines: ${l.machines.join(', ') || '(not heard from yet)'}`)
+        console.log(`  may message: ${l.out.length ? l.out.map((/** @type {any} */ g) => `${g.agent}@${g.host} (until ${day(g.until)}${g.reply ? ', a reply' : ''})`).join(', ') : 'none of your agents'}`)
+        console.log(`  lets you message: ${l.in.length ? l.in.map((/** @type {any} */ g) => g.address).join(', ') : 'none of its agents'}`)
       }
       return
     }
@@ -208,7 +209,7 @@ async function main() {
       const forMs = cmd === 'grant' && flags.for ? parseFor(flags.for) : 0
       if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
       const r = await (await client()).req('POST', '/local/link/grant', { link: pos[0], agent: pos[1], for_ms: forMs, revoke: cmd === 'revoke' })
-      const g = r.grants.find((/** @type {any} */ x) => x.agent === pos[1].toLowerCase())
+      const g = r.grants.find((/** @type {any} */ x) => x.agent === pos[1].toLowerCase() && x.host === loadConfig().host)
       return console.log(cmd === 'grant' ? `${r.name} may message ${pos[1]} here until ${new Date(g?.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer message ${pos[1]} here`)
     }
     case 'unlink': {
