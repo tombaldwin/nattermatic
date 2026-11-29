@@ -23,13 +23,14 @@ import { Roster, MAX_ROSTER_BYTES } from '../src/roster.js'
 import { Local } from '../src/local.js'
 import { readIdentity, VERSION } from '../src/config.js'
 import { peerCertificate, pinnedRequest } from '../src/tls.js'
+import { epochsAt, topicFor, openRecord } from '../src/dht.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BIN = path.join(REPO, 'bin', 'natter.js')
 const PIDFILE = path.join(REPO, 'results', 'scale.pids')
 const HELLO_EVERY_MS = 120_000           // src/node.js HELLO_EVERY: the mean gossip period (each wait is 0.5–1.5× it) the measurements are read against
 const E2E_PORTS = [17771, 17950]
-const ALL = ['steady', 'join', 'fanout', 'mesh', 'leases', 'churn', 'removal']   // run in this order: removal leaves machines off the network
+const ALL = ['steady', 'dht', 'join', 'fanout', 'mesh', 'leases', 'churn', 'removal']   // run in this order: removal leaves machines off the network
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const now = () => Date.now()
 const log = (...a) => console.error(new Date().toISOString().slice(11, 19), ...a)
@@ -39,7 +40,7 @@ function parseArgs(argv) {
   const o = {
     n: 10, scenarios: ['steady', 'fanout', 'mesh'], out: '', seeds: 0, portBase: 20000, batch: 10, sessions: 1,
     steadyMin: 5, meshSec: 60, meshRate: 0.2, churnSec: 20, churnMsgs: 2, leaseSec: 30, leaseNames: 10, removeN: 0,
-    convergeMaxMin: 5, keep: false, healthSec: 90, legacy: '', legacyEvery: 2,
+    convergeMaxMin: 5, keep: false, healthSec: 90, legacy: '', legacyEvery: 2, dht: '', noRoutes: false, dhtLingerMin: 3,
   }
   const words = []
   for (let i = 0; i < argv.length; i++) {
@@ -68,6 +69,9 @@ function parseArgs(argv) {
       case 'keep': o.keep = true; break
       case 'legacy': i++; o.legacy = path.resolve(v); break
       case 'legacy-every': o.legacyEvery = num(); break
+      case 'dht': i++; o.dht = v; break
+      case 'no-routes': o.noRoutes = true; break
+      case 'dht-linger-min': o.dhtLingerMin = num(); break
       default: throw new Error(`unknown option --${k}`)
     }
   }
@@ -75,6 +79,9 @@ function parseArgs(argv) {
   if (o.n < 2) throw new Error('--n must be at least 2')
   if (o.legacy && !fs.existsSync(path.join(o.legacy, 'bin', 'natter.js'))) throw new Error(`--legacy ${o.legacy}: no bin/natter.js there`)
   if (o.legacy && o.legacyEvery < 1) throw new Error('--legacy-every must be at least 1')
+  if (o.dht && o.dht !== 'local' && o.dht !== 'public') throw new Error('--dht is local (a HyperDHT testnet in this process) or public (the real DHT, for this run\'s throwaway network)')
+  if (o.noRoutes && !o.dht) throw new Error('--no-routes needs --dht: nodes would have no way to find each other')
+  if (o.scenarios.includes('dht') && !o.dht) throw new Error('the dht scenario needs --dht')
   if (!o.out) o.out = path.join('results', `scale-${o.n}${o.seeds ? `-seeds${o.seeds}` : ''}.json`)
   return { ...o, words }
 }
@@ -255,10 +262,26 @@ async function main(opts) {
 
   const nodes = []
   const pids = new Set()
+  // --legacy: every k-th node (never the founder) runs another checkout, an older version, to test a mixed network
+  const legacyNode = i => !!opts.legacy && i > 0 && i % opts.legacyEvery === 0
+  // --dht: nodes publish and look up records on a HyperDHT testnet in this process (local), or on the
+  // public DHT (public): only ever for this run's network, made just now and thrown away after
+  let testnet = null, dhtBootstrap = []
+  if (opts.dht === 'local') {
+    const { default: createTestnet } = await import('hyperdht/testnet.js')
+    testnet = await createTestnet(8)
+    dhtBootstrap = testnet.bootstrap.map(b => `${b.host}:${b.port}`)
+    log(`DHT testnet of 8 nodes at ${dhtBootstrap[0]}`)
+  }
   function home(i, id, records, peers) {
     const dir = path.join(root, hostOf(i))
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ host: hostOf(i), port: portOf(i), discovery: false, routes, autoAliases: false, peers }))
+    // --no-routes: a node on the DHT has no route to another node on the DHT and must find it there.
+    // Routes to --legacy nodes stay, and a legacy node keeps all of its own: they stand in for the ways
+    // a 0.4.x machine is found today (its .local or Tailscale name), which no DHT node replaces
+    const dht = opts.dht ? { dht: true, dhtBootstrap, dhtAddrs: [`127.0.0.1:${portOf(i)}`] } : {}
+    const routesOf = opts.noRoutes && !legacyNode(i) ? Object.fromEntries(Object.entries(routes).filter(([h]) => { const j = Number(h.slice(1, 4)); return j < opts.n && legacyNode(j) })) : routes
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ host: hostOf(i), port: portOf(i), discovery: false, routes: routesOf, autoAliases: false, peers, ...dht }))
     fs.writeFileSync(path.join(dir, 'node.key'), id.key, { mode: 0o600 })
     fs.writeFileSync(path.join(dir, 'node.crt'), id.cert)
     fs.writeFileSync(path.join(dir, 'roster.json'), JSON.stringify({ net: net.net, records }))
@@ -271,8 +294,6 @@ async function main(opts) {
   }
   writePidfile(root, pids)
 
-  // --legacy: every k-th node (never the founder) runs another checkout, an older version, to test a mixed network
-  const legacyNode = i => !!opts.legacy && i > 0 && i % opts.legacyEvery === 0
   const binOf = i => legacyNode(i) ? path.join(opts.legacy, 'bin', 'natter.js') : BIN
   if (opts.legacy) log(`${nodes.filter(n => legacyNode(n.i)).length} of ${opts.n} nodes run ${opts.legacy}`)
   async function startNode(node) {
@@ -300,6 +321,36 @@ async function main(opts) {
     await done
   }
 
+  /** The harness's own DHT node, for looking up records as a member (or a removed machine) would. */
+  let dhtLooker = null
+  async function looker() {
+    if (!dhtLooker) {
+      const { default: DHT } = await import('hyperdht')
+      dhtLooker = new DHT(dhtBootstrap.length ? { bootstrap: dhtBootstrap } : {})
+      await dhtLooker.fullyBootstrapped()
+    }
+    return dhtLooker
+  }
+  /**
+   * The member records found under discovery key `dk` now, read as a machine holding the member list
+   * `roster` would: host -> addresses.
+   */
+  async function dhtLook(dk, roster = net) {
+    const d = await looker()
+    const found = new Map()
+    for (const epoch of epochsAt(now())) {
+      const keys = new Set()
+      for await (const r of d.lookup(topicFor(dk, epoch))) for (const p of r.peers || []) keys.add(p.publicKey.toString('hex'))
+      await pmap([...keys], 8, async pub => {
+        let got
+        try { got = await d.mutableGet(Buffer.from(pub, 'hex'), { latest: true }) } catch { return }
+        const rec = got?.value && openRecord({ dk, epoch, net: net.net, pub, buf: got.value, member: fp => roster.members.get(fp), self: '', now: now() })
+        if (rec) found.set(rec.host, rec.addrs)
+      })
+    }
+    return found
+  }
+
   let cleaned = false
   async function cleanup(signal) {
     if (cleaned) return
@@ -307,6 +358,8 @@ async function main(opts) {
     log(`stopping ${pids.size} node(s)${signal ? ` (${signal})` : ''}`)
     for (const s of sessions) s.close()
     await killPids([...pids], root)
+    if (dhtLooker) try { await dhtLooker.destroy() } catch {}
+    if (testnet) try { await testnet.destroy() } catch {}
     fs.rmSync(PIDFILE, { force: true })
     if (!opts.keep) fs.rmSync(root, { recursive: true, force: true })
     else log(`kept ${root}`)
@@ -387,6 +440,21 @@ async function main(opts) {
     result.startup = { allHealthyMs, perNodeStartMs: stats(startMs), rss, sessions: sessions.length, sessionsConnected: sessions.length - notConnected }
     log(`all ${opts.n} healthy in ${allHealthyMs} ms; rss per node mean ${rss.mean} MB, max ${rss.max} MB, total ${rss.totalMB} MB; ${sessions.length} sessions`)
     if (rss.max > 150) hit('startup', 'rssMaxMB', rss.max, 150)
+    // --no-routes: how long until every node has a verified address for every other member, found on the
+    // DHT (or, for a --legacy node, by its own hellos to the others)
+    if (opts.noRoutes) {
+      log(`finding each other on the DHT: waiting up to ${opts.convergeMaxMin} min for every node to reach all ${opts.n - 1} others`)
+      // a node on the DHT: a verified address (found there) for every other node on the DHT; every node:
+      // heard from every member (its version comes only from that member's own hello, key proved)
+      const dhtHosts = new Set(nodes.filter(n => !legacyNode(n.i)).map(n => n.host))
+      const reachedAll = st => (st.members || []).every(m => m.version) &&
+        (!dhtHosts.has(st.host) || (st.peers || []).filter(p => p.addr && dhtHosts.has(p.host) && p.host !== st.host).length >= dhtHosts.size - 1)
+      const reached = await propagate(nodes, reachedAll, opts.convergeMaxMin * 60_000, 2000)
+      result.startup.dhtReachAll = { sinceHealthyMs: reached.allMs, ...reached }
+      log(`every node reaches every other: ${reached.allMs === null ? `not within the time (${reached.missing.length} short)` : `${reached.allMs} ms after the sessions connected (p50 ${reached.p50})`}`)
+      if (reached.allMs === null) hit('startup', 'dhtReachAllMs', null, opts.convergeMaxMin * 60_000, `${reached.missing.length} nodes did not reach every other`)
+      else if (reached.allMs > 60_000) hit('startup', 'dhtReachAllMs', reached.allMs, 60_000)
+    }
     // with partial knowledge (--seeds), how long until every node has heard of every member?
     if (seedsOf(0)) {
       log(`converging: each node started knowing ${opts.seeds} member(s); waiting up to ${opts.convergeMaxMin} min for all to list all ${opts.n}`)
@@ -411,7 +479,7 @@ async function main(opts) {
       log(`--- ${name} --- (network quiet after ${quietMs} ms)`)
       const t = now()
       try {
-        result.scenarios[name] = await SCENARIOS[name]({ opts, nodes, sessions, sessionsOn, randomOther, statuses, propagate, psNodes, rssStats, startNode, stopNode, hit, ids, net, routes, hostOf, portOf, home, env, root, pids, log })
+        result.scenarios[name] = await SCENARIOS[name]({ opts, nodes, sessions, sessionsOn, randomOther, statuses, propagate, psNodes, rssStats, startNode, stopNode, hit, ids, net, routes, hostOf, portOf, home, env, root, pids, log, dhtLook, legacyNode })
         result.scenarios[name].tookMs = now() - t
         result.scenarios[name].quietAfterMs = quietMs
       } catch (e) {
@@ -439,7 +507,73 @@ async function main(opts) {
 }
 
 // ---------------- scenarios ----------------
+/** What the nodes' DHT counters (dht/* in their stats) add up to. */
+function dhtCounters(st) {
+  const out = {}
+  for (const s of st) for (const [r, c] of Object.entries(s.stats?.out || {})) if (r.startsWith('dht/')) {
+    const k = r.slice(4)
+    out[k] ??= { count: 0, bytesOut: 0, bytesIn: 0 }
+    out[k].count += c.requests; out[k].bytesOut += c.bytes_in; out[k].bytesIn += c.bytes_out
+  }
+  return out
+}
+
 const SCENARIOS = {
+  /**
+   * DHT discovery (--dht): every node's record can be found; how long a machine's record lingers once
+   * it stops (crashed, and stopped cleanly, which unannounces); how soon a restarted machine's record
+   * is back; what the nodes' lookups and puts cost.
+   */
+  async dht({ opts, nodes, statuses, startNode, hit, net, log, dhtLook, legacyNode }) {
+    const onDht = nodes.filter(n => n.running && !legacyNode(n.i))
+    const t0 = now()
+    const beforeSt = await statuses()
+    let found = await dhtLook(net.dk)
+    const lookupMs = now() - t0
+    const missing = onDht.filter(n => !found.has(n.host)).map(n => n.host)
+    log(`a lookup found ${found.size} of ${onDht.length} records in ${lookupMs} ms`)
+    if (missing.length) hit('dht', 'recordsMissing', missing.length, 0, missing.slice(0, 10).join(', '))
+    const wrongAddr = onDht.filter(n => found.has(n.host) && !found.get(n.host).includes(`127.0.0.1:${n.port}`)).length
+    if (wrongAddr) hit('dht', 'recordsWithWrongAddress', wrongAddr, 0)
+    // one machine crashes (its announcement stays until the DHT forgets it, 20 min) and one stops cleanly (it unannounces)
+    const [crashed, stopped] = onDht.filter(n => n !== nodes[0]).slice(-2)
+    const linger = {}
+    if (crashed && stopped) {
+      const tk = now()
+      await new Promise(r => { crashed.proc.once('exit', r); crashed.proc.kill('SIGKILL') })
+      await new Promise(r => { stopped.proc.once('exit', r); stopped.proc.kill('SIGTERM') })
+      const gone = { [crashed.host]: null, [stopped.host]: null }
+      while (now() - tk < opts.dhtLingerMin * 60_000 && Object.values(gone).some(v => v === null)) {
+        const f = await dhtLook(net.dk)
+        for (const h of Object.keys(gone)) if (gone[h] === null && !f.has(h)) gone[h] = now() - tk
+        await sleep(10_000)
+      }
+      linger.crashedMs = gone[crashed.host]; linger.stoppedMs = gone[stopped.host]; linger.windowMin = opts.dhtLingerMin
+      log(`after stopping: a crashed machine's record ${linger.crashedMs === null ? `still found after ${opts.dhtLingerMin} min` : `gone in ${linger.crashedMs} ms`}; a cleanly stopped one's ${linger.stoppedMs === null ? `still found after ${opts.dhtLingerMin} min` : `gone in ${linger.stoppedMs} ms`}`)
+      if (linger.stoppedMs === null) hit('dht', 'stoppedRecordLingers', null, opts.dhtLingerMin * 60_000, 'a machine that stopped cleanly is still announced')
+      // back again: how soon its record can be found
+      const tr = now()
+      await Promise.all([startNode(crashed), startNode(stopped)])
+      let back = null
+      while (now() - tr < 120_000) {
+        const f = await dhtLook(net.dk)
+        if (f.has(crashed.host) && f.has(stopped.host)) { back = now() - tr; break }
+        await sleep(2000)
+      }
+      linger.backMs = back
+      log(`restarted: both records found again ${back === null ? 'not within 2 min' : `in ${back} ms`}`)
+      if (back === null) hit('dht', 'restartedRecordBackMs', null, 120_000)
+    }
+    // rates over the machines that ran throughout (a restarted node's counters start again from nothing)
+    const steadyOnes = onDht.filter(n => n !== crashed && n !== stopped)
+    const pick = st => st.filter(s => steadyOnes.some(n => n.host === s.host))
+    const after = dhtCounters(await statuses())
+    const minutes = (now() - t0) / 60_000
+    const b = dhtCounters(pick(beforeSt)), a = dhtCounters(pick(await statuses()))
+    const perNodePerMin = Object.fromEntries(Object.entries(a).map(([k, c]) => [k, round((c.count - (b[k]?.count ?? 0)) / steadyOnes.length / minutes, 2)]))
+    return { records: onDht.length, found: found.size, lookupMs, missing, wrongAddr, linger, counters: after, perNodePerMin }
+  },
+
   /** Idle: what gossip costs per node per minute, and what the nodes use while nothing happens. */
   async steady({ opts, nodes, statuses, psNodes, hit, log }) {
     const minutes = opts.steadyMin
@@ -782,8 +916,10 @@ const SCENARIOS = {
   },
 
   /** The founder removes some machines: how long until every node refuses them. */
-  async removal({ opts, nodes, sessions, sessionsOn, propagate, hit, log }) {
+  async removal({ opts, nodes, sessions, sessionsOn, propagate, hit, log, net, dhtLook: look }) {
     const founder = nodes[0]
+    const dhtLook = opts.dht ? look : null
+    const oldDk = net.dk             // the harness's copy of the member list hears of no removal: it's the removed machines' view
     const k = opts.removeN || Math.max(1, Math.round(nodes.length * 0.05))
     const gone = pick(nodes.slice(1).filter(n => n.running), k)
     const rest = nodes.filter(n => n.running && !gone.includes(n) && n !== founder)
@@ -819,7 +955,18 @@ const SCENARIOS = {
     target.handlers.delete(h)
     const leaked = got.filter(m => m.payload?.kind === 'removed-probe').length
     const controlArrived = got.some(m => m.payload?.kind === 'control')
-    const out = { removed: gone.map(n => n.host), single, burst: burst ? { removed: gone.length - 1, removeCallMs: removeMs, ...burst } : null, droppedByAll: prop, removedProbeStatuses: probes, removedMessagesDelivered: leaked, controlDelivered: controlArrived, controlStatus: control.status }
+    // --dht: what the removed machines can still find. They hold the old discovery key (the newest they
+    // know of) and the old member list; the members announce under the new key only
+    let dhtAfterRemoval = null
+    if (dhtLook) {
+      await sleep(5000)            // the members re-announce as soon as they hear of the removal
+      const f = await dhtLook(oldDk)
+      const leakedHosts = [...f.keys()].filter(h => !gone.some(g => g.host === h))
+      dhtAfterRemoval = { membersFoundWithOldKey: leakedHosts.length, hosts: leakedHosts.slice(0, 10) }
+      log(`with the old discovery key, a removed machine finds ${leakedHosts.length} member record(s) on the DHT`)
+      if (leakedHosts.length) hit('removal', 'dhtMembersFoundWithOldKey', leakedHosts.length, 0, 'a removed machine can still locate members on the DHT')
+    }
+    const out = { removed: gone.map(n => n.host), single, burst: burst ? { removed: gone.length - 1, removeCallMs: removeMs, ...burst } : null, droppedByAll: prop, removedProbeStatuses: probes, removedMessagesDelivered: leaked, controlDelivered: controlArrived, controlStatus: control.status, dhtAfterRemoval }
     log(`removed machines' messages delivered: ${leaked}; a member's: ${controlArrived}`)
     if (burst && burst.allMs === null) hit('removal', 'burstDroppedByAllMs', null, 300_000, `${burst.missing.length} nodes still list a removed machine`)
     else if (burst && burst.allMs > 60_000) hit('removal', 'burstDroppedByAllMs', burst.allMs, 60_000, `${gone.length - 1} removals in ${removeMs} ms: several key rotations at once (see docs/scale.md on removal)`)
@@ -840,6 +987,9 @@ function summary(r) {
   if (s.mesh && !s.mesh.failed) lines.push(`mesh: ${s.mesh.delivered}/${s.mesh.sent} (lost ${s.mesh.lost}); delivery p50 ${s.mesh.deliveryMs.p50} p99 ${s.mesh.deliveryMs.p99} ms; send call p50 ${s.mesh.sendCallMs.p50} p99 ${s.mesh.sendCallMs.p99} ms; store ${MB(s.mesh.storeBytesPerNode.mean)} MB/node`)
   if (s.leases && !s.leases.failed) lines.push(`leases: ${s.leases.grants} grants/${s.leases.claims} claims; grant p50 ${s.leases.grantMs.p50} p99 ${s.leases.grantMs.p99} ms; fairness cv ${s.leases.fairness.cv}, starved ${s.leases.fairness.starved}; waiters max ${s.leases.waitersMaxAtOnce}; errors ${s.leases.errorCount}`)
   if (s.churn && !s.churn.failed) lines.push(`churn: ${s.churn.stopped} down ${s.churn.downSec} s; ${s.churn.delivered}/${s.churn.sent} delivered, lost ${s.churn.lost}; copies held ${s.churn.heldCopiesOnOthers}; caught up ${s.churn.catchUpMs} ms after restart`)
+  if (r.startup?.dhtReachAll) lines.push(`dht: every node reached every other in ${r.startup.dhtReachAll.allMs === null ? 'never' : `${(r.startup.dhtReachAll.allMs / 1000).toFixed(1)} s`} (p50 ${r.startup.dhtReachAll.p50} ms)`)
+  if (s.dht && !s.dht.failed) lines.push(`dht: ${s.dht.found}/${s.dht.records} records found in ${s.dht.lookupMs} ms; record gone after a crash ${s.dht.linger.crashedMs ?? `>${s.dht.linger.windowMin} min`}, after a clean stop ${s.dht.linger.stoppedMs ?? `>${s.dht.linger.windowMin} min`} ms; back after restart ${s.dht.linger.backMs} ms; per node per min ${JSON.stringify(s.dht.perNodePerMin)}`)
+  if (s.removal?.dhtAfterRemoval) lines.push(`removal: member records a removed machine finds on the DHT with its old key: ${s.removal.dhtAfterRemoval.membersFoundWithOldKey}`)
   if (s.removal && !s.removal.failed) lines.push(`removal: one machine dropped by all in ${s.removal.single.allMs} ms (p50 ${s.removal.single.p50})${s.removal.burst ? `; a burst of ${s.removal.burst.removed} more in ${s.removal.burst.allMs} ms (p50 ${s.removal.burst.p50})` : ''}; removed machines' messages delivered ${s.removal.removedMessagesDelivered}`)
   for (const [k, v] of Object.entries(s)) if (v.failed) lines.push(`${k}: FAILED ${v.failed}`)
   lines.push(r.thresholds.length ? `thresholds hit (${r.thresholds.length}):` : 'no thresholds hit')

@@ -35,9 +35,11 @@ const MAX_PUSH = 200                   // records new since we were last in step
  *   mergeRoster: (records: unknown, from?: string) => boolean,
  *   kick: () => void,
  *   stats?: ReturnType<typeof import('./stats.js').createStats>,
- * }} o kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js)
+ *   findMore?: () => void,
+ * }} o kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js);
+ *   findMore: a member can't be reached where we thought: look it up on the DHT, if that's on (see dht.js)
  */
-export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats }) {
+export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats, findMore }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
   // A hello carries the roster's digest. Up to 0.4.6 it carried the whole roster, both ways, every
   // round: per node that grows as N², across the network as N³. Now a member whose node has shown it
@@ -354,6 +356,9 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
 
   /** @type {Map<string, Set<string>>} member -> addresses other members have told us about */
   const heard = new Map()
+  /** @type {Map<string, { addrs: string[], at: number }>} member -> the addresses its own DHT record gave, and when we found it */
+  const published = new Map()
+  const PUBLISHED_FOR_MS = 2 * 3600_000
   /**
    * Other places `host` might be when its stored address stops answering: what it was configured or
    * first found under (a Tailscale name, an IP), what other members told us, and its own name. A
@@ -363,8 +368,11 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   function otherAddrs(host) {
     const cur = addrOf(host)
     const names = allPeers().filter(r => r.alias_of === host).map(r => addrOf(r.host))
-    // what we were told comes last, newest first: any member can say anything, and can't crowd out the rest
-    return [...new Set([...names, `${host}:${cfg.port}`, ...[...(heard.get(host) || [])].reverse()])].filter(a => a !== cur && validAddr(a))
+    // what the machine itself published on the DHT (signed by its key) first; what other members told
+    // us last, newest first: any member can say anything, and can't crowd out the rest
+    const pub = published.get(host)
+    const own = pub && now() - pub.at < PUBLISHED_FOR_MS ? pub.addrs : []
+    return [...new Set([...own, ...names, `${host}:${cfg.port}`, ...[...(heard.get(host) || [])].reverse()])].filter(a => a !== cur && validAddr(a))
   }
 
   /** Addresses worth telling other members about (so every node learns the whole network). */
@@ -391,6 +399,24 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
         known.add(pe.addr)                                    // newest last; the oldest makes way
         if (known.size > 8) known.delete(/** @type {string} */ (known.values().next().value))
       }
+    }
+  }
+
+  /**
+   * Member `host`'s own DHT record gave these addresses (see dht.js; its signature is checked). Still
+   * only hints: kept for when its address stops answering, and, if it isn't reachable now, tried in
+   * turn until one proves it holds the key.
+   * @param {string} host @param {string[]} addrs
+   */
+  async function learnPublished(host, addrs) {
+    if (isSelf(host) || !member(host) || cfg.routes[host]) return
+    const list = addrs.filter(validAddr).slice(0, 4)
+    if (!list.length) return
+    published.set(host, { addrs: list, at: now() })
+    if (reach.get(host) === '' || list.includes(peerRow(host)?.addr ?? '')) return   // reached already where it is
+    for (const addr of list) {
+      await probe(host, addr, { refresh: false })
+      if (peerRow(host)?.addr === addr) return
     }
   }
 
@@ -436,6 +462,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     } catch {
       peersSent.delete(host)
       inStep.delete(host)
+      findMore?.()
       // nothing answers where we think it is: look for it. Each address must prove it holds the key.
       if (!cfg.routes[host]) await Promise.all(otherAddrs(host).slice(0, 4).map(addr => probe(host, addr)))
     }
@@ -470,7 +497,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   const tellAll = () => { void freshRound() }
 
   return {
-    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, helloReply, hello, helloAll, freshRound, tellAll,
+    call, identify, resolveName, probe, notePeer, learnPeers, learnPublished, shareablePeers, greeted, helloReply, hello, helloAll, freshRound, tellAll,
     knownPeers, nameOf, notMember, contested, contestedNames, settle, reachedAt: (/** @type {string} */ h) => reachedAt.get(h),
   }
 }

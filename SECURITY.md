@@ -98,6 +98,12 @@ the same membership from the same records.
   member dials, can tell that the connection comes from a member of the network (before, only for
   the next three removals). It learns no more than that, and it could already open members' gates
   for those 14 days, which tells it more.
+- **DHT discovery (off unless `dht` is set; being tested).** A machine can publish where it can be
+  reached on HyperDHT. Its record is encrypted under the newest discovery key only (never one in its
+  grace period, which a removed machine may hold), filed under a topic and a DHT key that both change
+  every hour, and signed by its machine key. A node takes a record only from a current member, and
+  uses an address in it only once the machine there proves its key, like any other address. Records
+  carry IP addresses, never names. See docs/design/dht-discovery.md for what DHT nodes can see.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
   processes that can read this machine's private key (your user) get in, and a program squatting
@@ -242,6 +248,11 @@ the same membership from the same records.
   --revoke` once you've added your machines. At other times, a node shows only throwaway keys.
 - **The open port is visible.** Someone scanning a network can see that something is listening on
   nattermatic's port (7777 by default), and the join paths answer in a way that shows it's nattermatic.
+- **With DHT discovery on, DHT nodes see your machines' IP addresses.** The nodes near a topic see the
+  address of every machine that announces or looks up there, and how many announce (the network's
+  size), though not which network it is or, from one hour to the next, that it's the same one. A DHT
+  node can also hide records (there's no defence against that yet); machines are then found the
+  other ways.
 - **Looking up `.local` names is visible.** Connections themselves don't reveal a machine's name,
   but a laptop trying to reach `desk.local` asks for it by name, by multicast, on whatever network
   it's on. Someone there can see the names of your machines.

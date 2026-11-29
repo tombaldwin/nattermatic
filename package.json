@@ -63,5 +63,8 @@
     "access": "public"
   },
   "author": "Tom Baldwin",
-  "license": "MIT"
+  "license": "MIT",
+  "optionalDependencies": {
+    "hyperdht": "^6.37.0"
+  }
 }

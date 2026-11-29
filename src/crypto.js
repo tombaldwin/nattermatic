@@ -53,6 +53,17 @@ export const signRecord = (key, r) => sign(key, recPayload(r))
 /** @param {crypto.KeyLike} pub @param {import('./types.js').RosterRecord} r */
 export const verifyRecord = (pub, r) => verify(pub, recPayload(r), r.sig)
 
+/**
+ * What binds a DHT record (see dht.js) to the machine that wrote it: its machine key signs the
+ * network, the epoch, the Ed25519 key the record is stored under, its addresses and when it was made.
+ * @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r
+ */
+const dhtPayload = r => JSON.stringify(['nattermatic-dht-1', r.net, r.epoch, r.pub, r.addrs, r.at])
+/** @param {string} key PEM @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r */
+export const signDhtRecord = (key, r) => sign(key, dhtPayload(r))
+/** @param {crypto.KeyLike} pub @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r @param {unknown} sig */
+export const verifyDhtRecord = (pub, r, sig) => verify(pub, dhtPayload(r), sig)
+
 /** A fresh discovery key (shared by members, only ever sent over member TLS connections). */
 export const newDiscoveryKey = () => crypto.randomBytes(32).toString('base64')
 

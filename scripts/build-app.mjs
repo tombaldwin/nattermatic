@@ -92,6 +92,9 @@ const { metafile } = await esbuild.build({
   // import.meta is only used when running from an npm install (src/self.js), never in the executable
   logOverride: { 'empty-import-meta': 'silent' },
   legalComments: 'none',
+  // DHT discovery (opt-in, src/dht.js) needs native addons a single executable can't carry: without it,
+  // the app's node says so and finds machines the other ways
+  external: ['hyperdht'],
 })
 // the shebang line has no meaning inside the executable
 fs.writeFileSync(mainJs, fs.readFileSync(mainJs, 'utf8').replace(/^#!.*\n/, ''))

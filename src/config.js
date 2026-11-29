@@ -204,6 +204,9 @@ function readNet(dir = homeDir()) {
   try { return String(JSON.parse(fs.readFileSync(rosterPath(dir), 'utf8')).net) } catch { return null }
 }
 
+/** The strings in a list from config.json (anything else is dropped). @param {unknown} v @returns {string[]} */
+const strList = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean) : []
+
 /** @returns {import('./types.js').Config} */
 export function loadConfig() {
   /** @type {import('./types.js').ConfigFile} */
@@ -234,6 +237,10 @@ export function loadConfig() {
     routes: file.routes || {},                        // host -> "ip:port" overrides
     discoveryPort: Number(process.env.NATTERMATIC_DISCOVERY_PORT || file.discoveryPort || 0) || undefined,
     discovery: process.env.NATTERMATIC_DISCOVERY ? process.env.NATTERMATIC_DISCOVERY !== '0' : file.discovery !== false,
+    // finding members on HyperDHT (Natterama stage 1a): off unless asked for
+    dht: process.env.NATTERMATIC_DHT ? process.env.NATTERMATIC_DHT === '1' : file.dht === true,
+    dhtBootstrap: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).filter(validAddr),
+    dhtAddrs: strList(file.dhtAddrs),
     ttlMs: Math.min(Number(file.ttlDays) > 0 ? Number(file.ttlDays) * 86400_000 : 7 * 86400_000, MAX_TTL_MS),
     autoAliases,
     maxWaiting: Number(file.maxWaiting) > 0 ? Number(file.maxWaiting) : 2000,      // unread messages for one session

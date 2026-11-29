@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Machines can find each other on a DHT (opt-in, for testing).** With `"dht": true` in config.json
+  (or `NATTERMATIC_DHT=1`), a node publishes where it can be reached on HyperDHT and looks up the other
+  members' records, then dials those addresses over the same TLS connections as before. A record is
+  encrypted under the network's newest discovery key, filed under a topic that changes every hour, and
+  signed by the machine's own key, binding it to a DHT key that also changes every hour; anything else
+  is ignored, and an address is used only once the machine there proves who it is, as for a beacon.
+  Records carry IP addresses only, never names. Nothing about the member list or greetings changes, so
+  0.4.x machines are found the ways they were. HyperDHT is an optional dependency: if it can't be
+  loaded, the node says so and carries on without it. See docs/design/dht-discovery.md.
 - **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
   intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
   machines that started together (a whole network after a power cut, or a scale test) drift apart

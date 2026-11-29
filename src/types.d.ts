@@ -20,6 +20,12 @@ export interface Config {
   routes: Record<string, string>
   discoveryPort?: number
   discovery: boolean
+  /** Find members on HyperDHT too (see dht.js). Off unless asked for. */
+  dht: boolean
+  /** DHT bootstrap nodes ("host:port"); empty: HyperDHT's public ones. */
+  dhtBootstrap: string[]
+  /** Addresses to publish on the DHT instead of the ones found ("ip:port"). */
+  dhtAddrs: string[]
   ttlMs: number
   maxWaiting: number
   maxStoreBytes: number
@@ -135,6 +141,9 @@ export interface ConfigFile {
   routes?: Record<string, string>
   discoveryPort?: number
   discovery?: boolean
+  dht?: boolean
+  dhtBootstrap?: string[]
+  dhtAddrs?: string[]
   ttlDays?: number
   maxWaiting?: number
   maxStoreMB?: number

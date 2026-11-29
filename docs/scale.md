@@ -9,6 +9,7 @@ and to put numbers on the limits the design predicts. It is not part of `npm tes
 node scripts/scale.mjs --n 50 --scenarios steady,fanout,mesh --out results/scale-50.json
 node scripts/scale.mjs --n 100 --scenarios all --steady-min 3
 node scripts/scale.mjs --n 100 --seeds 3                 # each node starts knowing 3 members; gossip spreads the rest
+node scripts/scale.mjs --n 20 --dht local --no-routes --scenarios dht,fanout,removal   # find each other on a DHT testnet
 node scripts/scale.mjs stop                              # kill what a run left behind (its own pidfile only)
 node scripts/scale.mjs fit results/scale-*.json          # how gossip grows with N, across runs
 ```
@@ -21,7 +22,7 @@ finding (`thresholds` in the JSON, listed in the summary), not a crash: the run 
 | option | default | meaning |
 |---|---|---|
 | `--n` | 10 | machines (nodes) |
-| `--scenarios` | steady,fanout,mesh | comma list, or `all`; run in the fixed order steady, join, fanout, mesh, leases, churn, removal (removal leaves machines off the network, so it goes last) |
+| `--scenarios` | steady,fanout,mesh | comma list, or `all`; run in the fixed order steady, dht, join, fanout, mesh, leases, churn, removal (removal leaves machines off the network, so it goes last) |
 | `--out` | results/scale-N.json | where the JSON goes |
 | `--seeds k` | all | each node's roster starts with the founder, itself and k random others; it has a route to every member, but learns the rest by gossip. Startup then also measures convergence: the time until every node lists every member |
 | `--port-base` | 20000 | first port; node i listens on base + i |
@@ -34,6 +35,9 @@ finding (`thresholds` in the JSON, listed in the summary), not a crash: the run 
 | `--remove` | 5% | machines the founder removes |
 | `--keep` | | leave the temp homes behind for a look |
 | `--legacy dir`, `--legacy-every k` | , 2 | every k-th node (never the founder) runs the checkout in `dir` instead: a mixed-version network |
+| `--dht local\|public` | | nodes publish and look up records on HyperDHT (docs/design/dht-discovery.md): `local` on a testnet in the harness process, `public` on the public DHT, for this run's throwaway network only. Each node publishes `127.0.0.1:port` |
+| `--no-routes` | | with `--dht`: a node on the DHT has no route to another on the DHT, and must find it there. Routes to `--legacy` nodes stay (they stand in for a 0.4.x machine's `.local` or Tailscale name), and legacy nodes keep all theirs. Startup then measures the time until every node has heard from every member and every DHT node holds a verified address for every other (`startup.dhtReachAll`). `join` needs routes |
+| `--dht-linger-min` | 3 | how long the `dht` scenario watches for a stopped machine's record to go |
 
 On `--seeds`: the code gives a node its knowledge of members only through roster records, and a
 node greets only members it knows (`knownPeers` in src/peers.js), so a partial roster is exactly
@@ -175,6 +179,41 @@ N=1000 would be about 5 MB/min per node on the wire, and rounds take about as lo
 two at a time. With rounds at random intervals the network is never quiet, so the harness now
 counts it quiet when hellos are down to the steady rate (`quiesce`), and the mesh's "during hello
 rounds" split no longer means much.
+
+## DHT discovery (after 0.4.6)
+
+**dht** (with `--dht`): the harness runs a DHT node of its own and looks records up as a member
+would (it holds the member list and the discovery key). A lookup must find every node's record, with
+its published address. Then one machine is killed (SIGKILL: its announcement stays until the DHT
+forgets it, 20 minutes) and one stopped cleanly (it withdraws its announcement), and lookups watch for
+their records to go; both restart, and the time until their records are found again is measured. The
+nodes' own DHT counters (`dht/lookup`, `dht/get`, `dht/put`, `dht/found`, `dht/rejected`, in `stats`)
+give lookups and fetches per node per minute. With `--dht`, **removal** also looks up as a removed
+machine would (the old discovery key and the old member list) after the members have re-announced,
+and counts the member records it finds: there must be none.
+
+First runs (one Mac, 2026-11-29; `results/dht-*.json`):
+
+| | local, N=10 | local, N=20 | local, N=20, every 2nd on 0.4.6 | public DHT, N=5 |
+|---|---|---|---|---|
+| every node reaches every other (no routes) | 4.1 s | 4.2 s | 4.2 s | 6.1–12.1 s |
+| lookup finds every record | 50 ms | 119 ms | 110 ms (11/11) | 5.8–6.2 s |
+| fanout / mesh delivered | 9/9 | 19/19 | 19/19, 117/117 | 4/4 |
+| record gone after a clean stop | 0.3 s | 0.3 s | 0.3 s | 3.7 s |
+| record gone after a crash | > 1 min | > 0.5 min | > 0.5 min | > 1 min |
+| record back after a restart | 0.3 s | 0.2 s | 0.3 s | 2.7–8.0 s |
+| member records a removed machine finds | 0 | 0 | 0 | 0 |
+
+- The first version took 59 s to connect everyone: each node's first lookup came before the others
+  had announced, and the next waited a minute. Lookups now follow up after 5 and 20 s while members
+  are missing.
+- On the public DHT a cleanly stopped machine's announcement stayed: the node exited 300 ms into
+  withdrawing it. Shutdown now waits up to 2 s for that.
+- A crashed machine's announcement stays up to 20 minutes, and its record is still good for up to 2
+  hours. That only costs a probe of an address nothing answers at.
+- In a mixed network, 0.4.6 machines are reached through their routes; machines on the DHT reach each
+  other through it. While a member is off, each node looks up once a minute at first, backing off to
+  every 10 minutes while nothing changes.
 
 ## Traffic counters
 

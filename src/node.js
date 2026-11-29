@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openStore, queries } from './store.js'
 import { startDiscovery } from './discovery.js'
+import { startDht } from './dht.js'
 import { gateOk, proveAuth, checkAuth } from './crypto.js'
 import { fingerprint, shortFp, newIdentity } from './cert.js'
 import { Roster, MAX_ROSTER_BYTES, recordBudget } from './roster.js'
@@ -171,8 +172,10 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       if (!fresh.length) return false
       records = fresh.slice(0, budget.take(from, fresh.length))
     }
+    const dkWas = roster.dk
     if (!roster.merge(records)) return false
     try { roster.save() } catch (e) { log('could not save the roster:', errMsg(e)) }
+    if (roster.dk !== dkWas) void dht?.announce()   // a removal: our record moves to the new key's topic at once
     return true
   }
 
@@ -206,9 +209,11 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   }
 
   // ---------- peers (see peers.js) ----------
+  /** @type {Awaited<ReturnType<typeof startDht>>} set once HyperDHT has loaded, if DHT discovery is on */
+  let dht = null
   const peers = createPeers({
     cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, mergeRoster,
-    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, stats,
+    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, stats, findMore: () => dht?.lookupSoon(),
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
@@ -530,6 +535,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
           members: members(), sessions: [...sessions.keys()], counts: q.counts.all(), peers: allPeers(),
           pending: db.prepare(`SELECT id,to_addr,role,attempts,replicated,last_error FROM messages WHERE state='pending' ORDER BY sent_at LIMIT 20`).all(),
           ...(stats.on ? { stats: stats.snapshot(), rss: process.memoryUsage().rss } : {}),
+          // DHT discovery, when on: whether it's running (HyperDHT loaded) and what was announced last
+          ...(cfg.dht ? { dht: { running: !!dht, announced: dht?.announced()?.addrs ?? null } } : {}),
         })
       case 'POST /local/invite': {
         if (!roster.members.has(me.fp)) throw httpErr(409, 'this machine is not a member of its network, so it cannot invite others')
@@ -556,6 +563,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`removed ${m.host} (key ${shortFp(m.fp)}) from the network`)
         discovery?.announce()
+        void dht?.announce()
         setImmediate(peers.tellAll)
         return reply(res, 200, { removed: m.host })
       }
@@ -577,6 +585,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`compacted the member list: ${before} bytes to ${rosterStatus().bytes}`)
         discovery?.announce()
+        void dht?.announce()
         setImmediate(peers.tellAll)
         return reply(res, 200, { members: list, offline, before, ...rosterStatus() })
       }
@@ -594,6 +603,11 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     const m = roster.members.get(fp)
     if (m && m.host === host && m.fp !== me.fp) probe(m.host, addr)   // beacons are only hints: the handshake verifies
   }, log) : null
+  // members' own records on HyperDHT: only hints too, each address probed like a beacon's (see dht.js)
+  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, onPeer: ({ fp, host, addrs }) => {
+    const m = roster.members.get(fp)
+    if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs)
+  } }).then(d => { if (closing) void d?.stop(); else dht = d }) : null
 
   const leaseEvery = Number(process.env.NATTERMATIC_LEASE_SWEEP_MS) || 15_000
   /** @type {Set<string>} lease passes under way */
@@ -629,9 +643,12 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     stopHellos()
     hub.closeAll()
     discovery?.stop()
+    // unannouncing on the public DHT takes a round trip or two: wait for it a little, so a machine that
+    // stops cleanly isn't still announced for the 20 minutes the DHT keeps an announcement
+    const dhtStopped = dhtReady ? Promise.race([dhtReady.then(() => dht?.stop()), new Promise(r => setTimeout(r, 2000))]) : Promise.resolve()
     server.close()
     server.closeAllConnections?.()
-    setTimeout(() => { try { db.close() } catch {}; process.exit(0) }, 300)
+    void dhtStopped.then(() => setTimeout(() => { try { db.close() } catch {}; process.exit(0) }, 300))
   }
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)

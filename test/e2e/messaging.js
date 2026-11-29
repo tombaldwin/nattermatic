@@ -957,5 +957,27 @@ await run(async () => {
     assert.equal(messages[0].body, 'fix the -- flag parser')
   })
 
+  await step('two machines with no route, beacon or gossip to each other find each other on the DHT', async () => {
+    // a HyperDHT testnet on this machine: nothing goes to the public DHT
+    const { default: createTestnet } = await import('hyperdht/testnet.js')
+    const tn = await createTestnet(4)
+    try {
+      const dht = { dht: true, dhtBootstrap: tn.bootstrap.map(b => `${b.host}:${b.port}`), discovery: false, peers: [], routes: {} }
+      for (const n of ['g', 'h']) { await stopNode(n); fs.rmSync(path.join(ROOT, n), { recursive: true, force: true }) }
+      home('g', { ...dht, dhtAddrs: [`127.0.0.1:${NODES.g}`] })
+      home('h', { ...dht, dhtAddrs: [`127.0.0.1:${NODES.h}`] })
+      await Promise.all(['g', 'h'].map(startNode))
+      const hal = await adapter('h', 'hal')
+      await waitFor(() => JSON.parse(cli('g', 'status')).peers.some(p => p.host === 'h.test' && p.addr === `127.0.0.1:${NODES.h}`), 30_000, 'g to find h on the DHT')
+      cli('g', 'send', 'hal@h.test', 'found you on the DHT')
+      await waitFor(() => hal.got.some(m => m.body === 'found you on the DHT'), 10_000, 'delivery')
+      assert.ok(fs.existsSync(path.join(ROOT, 'g', 'dht.seed')))
+      await hal.close()
+    } finally {
+      await stopNode('g'); await stopNode('h')
+      await tn.destroy()
+    }
+  })
+
   await bob.close()
 })
