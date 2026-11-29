@@ -11,6 +11,14 @@
   Records carry IP addresses only, never names. Nothing about the member list or greetings changes, so
   0.4.x machines are found the ways they were. HyperDHT is an optional dependency: if it can't be
   loaded, the node says so and carries on without it. See docs/design/dht-discovery.md.
+- **Machines behind different routers can reach each other through the DHT (opt-in, for testing).**
+  With DHT discovery on, a node also takes connections through HyperDHT under its key for the hour, and
+  a member that no address reaches is dialled there: HyperDHT punches a hole through both routers, and
+  if it can't, the connection goes through a blind relay, which can't read it. The same TLS connection
+  and identity checks run inside, so nothing else changes. A machine that can be reached from outside
+  can run a relay for the others with `"dhtRelayServe": true`; its key travels in its signed record, and
+  relays from `dhtRelays` are used too. `scripts/dht-pair.mjs` measures a pair of machines on two
+  networks.
 - **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
   intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
   machines that started together (a whole network after a power cut, or a scale test) drift apart

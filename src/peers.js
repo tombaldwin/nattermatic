@@ -36,10 +36,12 @@ const MAX_PUSH = 200                   // records new since we were last in step
  *   kick: () => void,
  *   stats?: ReturnType<typeof import('./stats.js').createStats>,
  *   findMore?: () => void,
+ *   dial?: (pub: string) => Promise<import('node:stream').Duplex>,
  * }} o kick: start the forwarding loop (a machine became reachable); stats: traffic counters (see stats.js);
- *   findMore: a member can't be reached where we thought: look it up on the DHT, if that's on (see dht.js)
+ *   findMore: a member can't be reached where we thought: look it up on the DHT, if that's on (see dht.js);
+ *   dial: a connection through the DHT to the member taking connections under a key (see dht.js)
  */
-export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats, findMore }) {
+export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, stats, findMore, dial }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
   // A hello carries the roster's digest. Up to 0.4.6 it carried the whole roster, both ways, every
   // round: per node that grows as N², across the network as N³. Now a member whose node has shown it
@@ -195,11 +197,12 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
    * @param {'GET'|'POST'} method
    * @param {string} p
    * @param {object} [obj]
-   * @param {{ timeout?: number, addr?: string, deadline?: number }} [opts]
-   *   timeout: how long a silence is waited out; deadline: ms the whole request may take
+   * @param {{ timeout?: number, addr?: string, deadline?: number, via?: 'dht' }} [opts]
+   *   timeout: how long a silence is waited out; deadline: ms the whole request may take; via: only
+   *   through the DHT
    * @returns {Promise<any>}
    */
-  async function call(host, method, p, obj, { timeout = 4000, addr, deadline } = {}) {
+  async function call(host, method, p, obj, { timeout = 4000, addr, deadline, via } = {}) {
     const m = member(host)
     if (!m) throw new Error(notMember(host))
     const body = obj === undefined ? '' : JSON.stringify(obj)
@@ -207,14 +210,33 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const target = addr || addrOf(host)
     if (!validAddr(target)) throw new Error(`invalid address for ${host}: ${target}`)
     const max = p === '/v1/hello' ? MAX_REQ : MAX_REPLY
-    const until = Date.now() + (deadline ?? 3 * timeout + max / MIN_RATE)
-    const req = { host, fp: m.fp, publicKey: m.publicKey, target, method, path: p, body, timeout, max, until, probe: !!addr }
-    let r = await send(req)
-    if (r.status === 403 && p !== '/v1/hello') {
-      await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500, addr, deadline: left(host, until) })
-      r = await send(req)
+    // through the DHT (stage 1b) too, when its record gave a key: a machine behind another router has no
+    // address that answers. First if that's how it was reached last, else when TCP fails. Never instead
+    // of an explicit address being checked (a probe)
+    const key = addr ? null : dhtKeyOf(host)
+    const routes = via === 'dht' ? (key ? [key] : []) : key ? (viaDht.has(host) ? [key, ''] : ['', key]) : ['']
+    if (!routes.length) throw new Error(`${host}: no DHT key for it`)
+    // a second route gets time of its own: a dead address's timeout mustn't use it all up
+    const until = Date.now() + (deadline ?? routes.length * (3 * timeout + max / MIN_RATE))
+    for (let i = 0; ; i++) {
+      const dht = routes[i] || undefined
+      const req = { host, fp: m.fp, publicKey: m.publicKey, target, method, path: p, body, timeout, max, until, probe: !!addr, dht }
+      try {
+        let r = await send(req)
+        if (r.status === 403 && p !== '/v1/hello') {
+          await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500, addr, deadline: left(host, until), via: dht ? 'dht' : undefined })
+          r = await send(req)
+        }
+        if (key && !addr) {
+          if (dht && !viaDht.has(host)) log(`${host} reached through the DHT`)
+          if (dht) viaDht.add(host); else viaDht.delete(host)
+        }
+        return answer(host, r)
+      } catch (e) {
+        // the machine answered (a refusal, another version, starting): another route reaches the same
+        if (i + 1 >= routes.length || e instanceof PeerAnswered || e instanceof StartingError || e instanceof ProtoError || Date.now() >= until) throw e
+      }
     }
-    return answer(host, r)
   }
 
   /** What's left of a request's time, or a TimeoutError if none is. @param {string} host @param {number} until */
@@ -227,12 +249,15 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   /**
    * One exchange with a member, noting whether it could be reached (unless it was a probe of an
    * address not yet verified: that says nothing about the machine).
-   * @param {{ host: string, fp: string, publicKey: import('node:crypto').KeyObject, target: string, method: 'GET'|'POST', path: string, body: string, timeout: number, max: number, until: number, probe: boolean }} o
+   * @param {{ host: string, fp: string, publicKey: import('node:crypto').KeyObject, target: string, method: 'GET'|'POST', path: string, body: string, timeout: number, max: number, until: number, probe: boolean, dht?: string }} o
+   *   dht: through the DHT, to the member taking connections under this key, not TCP to `target`
    */
-  async function send({ host, fp, publicKey, target, method, path, body, timeout, max, until, probe }) {
+  async function send({ host, fp, publicKey, target: tcpTarget, method, path, body, timeout, max, until, probe, dht }) {
     const deadline = left(host, until)   // none left is a timeout, not a failure to reach the machine
+    const target = dht ? 'the DHT' : tcpTarget
+    const connect = dht && dial ? () => dial(dht) : undefined
     try {
-      const r = await authedRequest({ addr: target, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
+      const r = await authedRequest({ addr: target, connect, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
       if (stats?.on) stats.add('out', path, Buffer.byteLength(body), Buffer.byteLength(r.text))
       if (!probe) noteReach(host, null)
       return r
@@ -329,6 +354,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
       try {
         const data = await call(host, 'POST', '/v1/hello', helloBody(), { addr, timeout: 2500 })
         if (!cfg.routes[host]) q.upsertPeer.run(host, addr, now(), 0)
+        viaDht.delete(host)                  // an address answers again (home from the café): TCP first
         learnPeers(data.peers)
         noteVersion(host, data.version)
         log(`${host} is at ${addr}`)
@@ -356,9 +382,13 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
 
   /** @type {Map<string, Set<string>>} member -> addresses other members have told us about */
   const heard = new Map()
-  /** @type {Map<string, { addrs: string[], at: number }>} member -> the addresses its own DHT record gave, and when we found it */
+  /** @type {Map<string, { addrs: string[], pub: string, at: number }>} member -> the addresses and DHT key its own DHT record gave, and when we found it */
   const published = new Map()
   const PUBLISHED_FOR_MS = 2 * 3600_000
+  /** @type {Set<string>} members last reached through the DHT, not TCP: tried that way first (see call) */
+  const viaDht = new Set()
+  /** The DHT key member `host` takes connections under, from its fresh record, if DHT connections are on. @param {string} host */
+  const dhtKeyOf = host => { const p = published.get(host); return dial && p?.pub && now() - p.at < PUBLISHED_FOR_MS ? p.pub : null }
   /**
    * Other places `host` might be when its stored address stops answering: what it was configured or
    * first found under (a Tailscale name, an IP), what other members told us, and its own name. A
@@ -408,16 +438,26 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
    * turn until one proves it holds the key.
    * @param {string} host @param {string[]} addrs
    */
-  async function learnPublished(host, addrs) {
-    if (isSelf(host) || !member(host) || cfg.routes[host]) return
+  async function learnPublished(host, addrs, pub = '') {
+    if (isSelf(host) || !member(host)) return
     const list = addrs.filter(validAddr).slice(0, 4)
-    if (!list.length) return
-    published.set(host, { addrs: list, at: now() })
+    published.set(host, { addrs: list, pub, at: now() })
     if (reach.get(host) === '' || list.includes(peerRow(host)?.addr ?? '')) return   // reached already where it is
-    for (const addr of list) {
+    if (!cfg.routes[host]) for (const addr of list) {
       await probe(host, addr, { refresh: false })
       if (peerRow(host)?.addr === addr) return
     }
+    // no address answers (it's behind another router, say): through the DHT
+    if (dhtKeyOf(host)) await dhtHello(host)
+  }
+  /** Greet member `host` through the DHT; if that reaches it, anything waiting for it goes now. @param {string} host */
+  async function dhtHello(host) {
+    try {
+      const d = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500, via: 'dht' })
+      learnPeers(d.peers)
+      noteVersion(host, d.version)
+      if (q.wake.run(host).changes) kick()
+    } catch {}
   }
 
   /** A member's hello to us: what it knows, and its version. @param {string} host @param {any} d */
@@ -499,5 +539,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   return {
     call, identify, resolveName, probe, notePeer, learnPeers, learnPublished, shareablePeers, greeted, helloReply, hello, helloAll, freshRound, tellAll,
     knownPeers, nameOf, notMember, contested, contestedNames, settle, reachedAt: (/** @type {string} */ h) => reachedAt.get(h),
+    /** members last reached through the DHT rather than TCP */
+    viaDht: () => [...viaDht],
   }
 }

@@ -26,6 +26,10 @@ export interface Config {
   dhtBootstrap: string[]
   /** Addresses to publish on the DHT instead of the ones found ("ip:port"). */
   dhtAddrs: string[]
+  /** Blind relays (HyperDHT keys, hex) to pair through when no hole can be punched. */
+  dhtRelays: string[]
+  /** Run a blind relay on the DHT for the other members (a machine that can be reached from outside). */
+  dhtRelayServe: boolean
   ttlMs: number
   maxWaiting: number
   maxStoreBytes: number
@@ -144,6 +148,8 @@ export interface ConfigFile {
   dht?: boolean
   dhtBootstrap?: string[]
   dhtAddrs?: string[]
+  dhtRelays?: string[]
+  dhtRelayServe?: boolean
   ttlDays?: number
   maxWaiting?: number
   maxStoreMB?: number

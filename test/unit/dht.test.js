@@ -12,6 +12,7 @@ import { newIdentity } from '../../src/cert.js'
 import { Roster } from '../../src/roster.js'
 import { epochOf, epochsAt, topicFor, keySeed, recordAddr, sealRecord, openRecord, publishAddrs, startDht, EPOCH_MS } from '../../src/dht.js'
 import { sleep } from '../../src/config.js'
+import { signDhtRecord, verifyDhtRecord } from '../../src/crypto.js'
 
 const NET_A = newIdentity(), B = newIdentity(), C = newIdentity(), STRANGER = newIdentity()
 /** A network of a (founder), b and c. */
@@ -91,6 +92,23 @@ test('a reader refuses what is not a current member\'s record, as written', () =
   assert.equal(openRecord({ ...open, buf: asB }), null, 'signed by c in b\'s name')
   assert.equal(openRecord(written(roster, { at: Date.now() - 3 * EPOCH_MS }).open), null, 'stale')
   assert.equal(openRecord(written(roster, { at: Date.now() + 2 * EPOCH_MS }).open), null, 'from a clock far ahead')
+})
+
+test('a record names the relay its machine runs, bound by the signature', () => {
+  const roster = network()
+  const relay = crypto.randomBytes(32).toString('hex')
+  const { open } = written(roster, { relay })
+  assert.equal(openRecord(open)?.relay, relay)
+  assert.equal(openRecord(open)?.pub, PUB)
+  assert.equal(openRecord(written(roster).open)?.relay, '', 'none')
+  assert.throws(() => written(roster, { relay: 'not-a-key' }), /bad relay key/)
+  // the relay is signed: another relay under the same signature (re-sealed by someone holding the discovery key) fails
+  const r = { net: roster.net, epoch: 1, pub: PUB, addrs: ['10.0.0.2:7777'], at: 5, relay }
+  const sig = signDhtRecord(B.key, r)
+  const pubKey = /** @type {any} */ (roster.members.get(B.fp)).publicKey
+  assert.ok(verifyDhtRecord(pubKey, r, sig))
+  assert.ok(!verifyDhtRecord(pubKey, { ...r, relay: crypto.randomBytes(32).toString('hex') }, sig))
+  assert.ok(!verifyDhtRecord(pubKey, { ...r, relay: '' }, sig))
 })
 
 test('after a removal: the removed machine\'s record is refused, and one under the new key can\'t be read with the old', () => {

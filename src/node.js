@@ -81,7 +81,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const stats = createStats(process.env.NATTERMATIC_STATS === '1')
   /** @type {WeakMap<import('node:net').Socket, string>} connection -> the route it served (after the identity exchange) */
   const served = new WeakMap()
-  if (stats.on) server.on('connection', (/** @type {import('node:net').Socket} */ sock) => sock.once('close', () => stats.wire(served.get(sock) || '/v1/auth', sock.bytesRead, sock.bytesWritten)))
+  if (stats.on) server.on('connection', (/** @type {import('node:net').Socket} */ sock) => sock.once('close', () => stats.wire(served.get(sock) || '/v1/auth', sock.bytesRead || 0, sock.bytesWritten || 0)))
   await new Promise(/** @param {(v?: void) => void} resolve */ (resolve, reject) => {
     server.once('error', reject)
     server.listen(cfg.port, () => { server.off('error', reject); resolve() })
@@ -214,6 +214,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const peers = createPeers({
     cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, mergeRoster,
     removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, stats, findMore: () => dht?.lookupSoon(),
+    dial: cfg.dht ? pub => dht ? dht.dial(pub) : Promise.reject(new Error('DHT not running')) : undefined,
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
@@ -536,7 +537,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
           pending: db.prepare(`SELECT id,to_addr,role,attempts,replicated,last_error FROM messages WHERE state='pending' ORDER BY sent_at LIMIT 20`).all(),
           ...(stats.on ? { stats: stats.snapshot(), rss: process.memoryUsage().rss } : {}),
           // DHT discovery, when on: whether it's running (HyperDHT loaded) and what was announced last
-          ...(cfg.dht ? { dht: { running: !!dht, announced: dht?.announced()?.addrs ?? null } } : {}),
+          ...(cfg.dht ? { dht: { running: !!dht, announced: dht?.announced()?.addrs ?? null, via: peers.viaDht(), ...(dht ? dht.dhtStats() : {}) } } : {}),
         })
       case 'POST /local/invite': {
         if (!roster.members.has(me.fp)) throw httpErr(409, 'this machine is not a member of its network, so it cannot invite others')
@@ -604,9 +605,10 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     if (m && m.host === host && m.fp !== me.fp) probe(m.host, addr)   // beacons are only hints: the handshake verifies
   }, log) : null
   // members' own records on HyperDHT: only hints too, each address probed like a beacon's (see dht.js)
-  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, onPeer: ({ fp, host, addrs }) => {
+  // and connections that come in through the DHT (stage 1b) go to the same TLS server as the port's
+  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: conn => server.emit('connection', conn), onPeer: ({ fp, host, addrs, pub }) => {
     const m = roster.members.get(fp)
-    if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs)
+    if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs, pub)
   } }).then(d => { if (closing) void d?.stop(); else dht = d }) : null
 
   const leaseEvery = Number(process.env.NATTERMATIC_LEASE_SWEEP_MS) || 15_000

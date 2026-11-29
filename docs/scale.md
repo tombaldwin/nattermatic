@@ -38,6 +38,8 @@ finding (`thresholds` in the JSON, listed in the summary), not a crash: the run 
 | `--dht local\|public` | | nodes publish and look up records on HyperDHT (docs/design/dht-discovery.md): `local` on a testnet in the harness process, `public` on the public DHT, for this run's throwaway network only. Each node publishes `127.0.0.1:port` |
 | `--no-routes` | | with `--dht`: a node on the DHT has no route to another on the DHT, and must find it there. Routes to `--legacy` nodes stay (they stand in for a 0.4.x machine's `.local` or Tailscale name), and legacy nodes keep all theirs. Startup then measures the time until every node has heard from every member and every DHT node holds a verified address for every other (`startup.dhtReachAll`). `join` needs routes |
 | `--dht-linger-min` | 3 | how long the `dht` scenario watches for a stopped machine's record to go |
+| `--dht-only` | | with `--dht` (implies `--no-routes`): each node publishes an address nothing answers at, so machines reach each other only through DHT connections, as behind routers (stage 1b) |
+| `--dht-relay` | | with `--dht`: the founder runs a blind relay, named in its record, for the others to fall back on |
 
 On `--seeds`: the code gives a node its knowledge of members only through roster records, and a
 node greets only members it knows (`knownPeers` in src/peers.js), so a partial roster is exactly
@@ -214,6 +216,30 @@ First runs (one Mac, 2026-11-29; `results/dht-*.json`):
 - In a mixed network, 0.4.6 machines are reached through their routes; machines on the DHT reach each
   other through it. While a member is off, each node looks up once a minute at first, backing off to
   every 10 minutes while nothing changes.
+
+## DHT connections (stage 1b)
+
+With `--dht-only`, every exchange between machines goes through a HyperDHT connection carrying the
+usual TLS. The `dht` scenario adds `transport`: dials made directly and through a relay (and failed),
+their mean time, connections accepted, HyperDHT's hole punches by kind (`open`: the other end could be
+reached directly; `consistent`/`random`: the NATs' kind), and relay attempts.
+
+| | local, N=10, relay | local, N=20, relay | public DHT, N=5 |
+|---|---|---|---|
+| fanout / mesh delivered | 9/9, 61/61 | 19/19, 119/119 | 4/4, 31/31 |
+| mesh delivery p50 / p99 | 16 / 52 ms | 19 / 43 ms | 95 / 985 ms |
+| dials: direct / relayed / failed | 113 / 0 / 0 | 495 / 0 / 0 | 19 / 0 / 0 |
+| mean dial | 36 ms | 101 ms | 454 ms |
+| member records a removed machine finds | 0 | 0 | 0 |
+
+- On one machine every dial is direct: there's no NAT between processes on loopback, so these runs
+  check the plumbing, not hole punching. `scripts/dht-pair.mjs` measures that across two routers.
+- The first version passed the relay on every dial, as HyperDHT allows (it punches meanwhile and
+  switches to direct): a relay session per connection, about 15 a minute per node. Relays are now
+  used only after a direct dial fails.
+- After a removal a member's message didn't arrive: every machine moves to a new key at once, and the
+  sender's next lookup waited out the backoff. A removal now looks up again after 3 and 15 s, and a
+  dial to a key that's gone asks for one within 5 s.
 
 ## Traffic counters
 

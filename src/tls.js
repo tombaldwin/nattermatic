@@ -98,13 +98,24 @@ async function readAll(res, max) {
  *   identity: import('./types.js').Identity,
  *   accept: Map<string, crypto.KeyObject>, dks: string[], timeout?: number, signal?: AbortSignal,
  *   anyProto?: boolean, deadline?: number,
+ *   connect?: () => Promise<import('node:stream').Duplex>,
  * }} AuthOpts
  * accept: the machines we are willing to be talking to (fingerprint -> public key)
  * dks: the network's discovery keys (oldest first), which open the gate
  * anyProto: talk to a node with a different protocol version (the local node after an upgrade, to
  *   stop it); otherwise that fails with ProtoError
  * deadline: ms the whole exchange may take (authedRequest), when the caller can't wait for the usual limit
+ * connect: run the connection over this stream (a HyperDHT connection, see dht.js) instead of TCP to
+ *   `addr`, which then only names it in messages. The TLS and both identity proofs inside are the same
  */
+
+/** An agent whose one connection is TLS over a stream it's given, not a TCP connection it makes. */
+class StreamAgent extends https.Agent {
+  /** @param {import('node:https').AgentOptions} opts @param {import('node:stream').Duplex} stream */
+  constructor(opts, stream) { super(opts); this.stream = stream }
+  /** @param {any} options */
+  createConnection(options) { return tls.connect({ ...options, socket: this.stream }) }
+}
 
 /**
  * A request to the machine at `addr`, which must prove it holds one of `accept`'s keys before we
@@ -113,15 +124,30 @@ async function readAll(res, max) {
  * @returns {Promise<{ res: import('node:http').IncomingMessage, peerFp: string }>}
  */
 export async function authedRaw(o) {
-  const { host, port } = splitAddr(o.addr)
-  // one connection for both steps; no SNI: it would show the machine's name to anyone watching
-  const agent = new https.Agent({ keepAlive: true, maxSockets: 1, rejectUnauthorized: false, minVersion: 'TLSv1.3' })
-  const base = { host, port, agent, servername: '' }
   // The first step answers to anyone at the address, who has proved nothing yet. The timeout below only
   // notices silence, so someone sending a byte now and then would otherwise hold this open for good.
   const first = new AbortController()
   const limit = setTimeout(() => first.abort(), 2 * (o.timeout || 4000))
+  /** @type {https.Agent | null} */
+  let agent = null
   try {
+    // one connection for both steps; no SNI: it would show the machine's name to anyone watching
+    const agentOpts = { keepAlive: true, maxSockets: 1, rejectUnauthorized: false, minVersion: /** @type {const} */ ('TLSv1.3') }
+    /** @type {{ host: string, port: number, agent: https.Agent, servername: string }} */
+    let base
+    if (o.connect) {
+      const connect = o.connect
+      const stream = await unsent(new Promise((resolve, reject) => {
+        first.signal.addEventListener('abort', () => reject(new TimeoutError()), { once: true })
+        connect().then(s => { if (first.signal.aborted) s.destroy(); else resolve(s) }, reject)
+      }))
+      agent = new StreamAgent(agentOpts, /** @type {import('node:stream').Duplex} */ (stream))
+      base = { host: 'localhost', port: 1, agent, servername: '' }
+    } else {
+      const { host, port } = splitAddr(o.addr)
+      agent = new https.Agent(agentOpts)
+      base = { host, port, agent, servername: '' }
+    }
     // 1. the gate: show we belong to the network; the server answers with its signed identity
     /** @type {tls.TLSSocket | null} */
     let sock = null
@@ -168,11 +194,12 @@ export async function authedRaw(o) {
       // nothing is written until the request has the connection the server proved itself on
       req.on('socket', s => { if (s === sock) req.end(body); else req.destroy(new PinError('the connection was replaced before the request was sent')) })
     })
-    res.once('close', () => agent.destroy())
+    const used = agent
+    res.once('close', () => used.destroy())
     return { res, peerFp }
   } catch (e) {
     clearTimeout(limit)
-    agent.destroy()
+    agent?.destroy()
     throw first.signal.aborted ? new TimeoutError() : e
   }
 }

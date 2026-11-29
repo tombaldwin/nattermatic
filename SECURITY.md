@@ -103,7 +103,11 @@ the same membership from the same records.
   grace period, which a removed machine may hold), filed under a topic and a DHT key that both change
   every hour, and signed by its machine key. A node takes a record only from a current member, and
   uses an address in it only once the machine there proves its key, like any other address. Records
-  carry IP addresses, never names. See docs/design/dht-discovery.md for what DHT nodes can see.
+  carry IP addresses, never names. A machine also takes connections through the DHT, under that
+  hour's key: they carry the same TLS connection and identity checks as the port, and anyone who knows
+  the key meets the same gate. When no hole can be punched, a connection can go through a blind relay
+  (a member's, or one configured), which passes on encrypted traffic it can't read. See
+  docs/design/dht-discovery.md for what DHT nodes and relays can see.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
   processes that can read this machine's private key (your user) get in, and a program squatting
@@ -252,7 +256,7 @@ the same membership from the same records.
   address of every machine that announces or looks up there, and how many announce (the network's
   size), though not which network it is or, from one hour to the next, that it's the same one. A DHT
   node can also hide records (there's no defence against that yet); machines are then found the
-  other ways.
+  other ways. A relay sees which addresses connect through it, when, and how much.
 - **Looking up `.local` names is visible.** Connections themselves don't reveal a machine's name,
   but a laptop trying to reach `desk.local` asks for it by name, by multicast, on whatever network
   it's on. Someone there can see the names of your machines.

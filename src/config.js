@@ -241,6 +241,8 @@ export function loadConfig() {
     dht: process.env.NATTERMATIC_DHT ? process.env.NATTERMATIC_DHT === '1' : file.dht === true,
     dhtBootstrap: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).filter(validAddr),
     dhtAddrs: strList(file.dhtAddrs),
+    dhtRelays: strList(file.dhtRelays),
+    dhtRelayServe: file.dhtRelayServe === true,
     ttlMs: Math.min(Number(file.ttlDays) > 0 ? Number(file.ttlDays) * 86400_000 : 7 * 86400_000, MAX_TTL_MS),
     autoAliases,
     maxWaiting: Number(file.maxWaiting) > 0 ? Number(file.maxWaiting) : 2000,      // unread messages for one session

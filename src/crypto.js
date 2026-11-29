@@ -55,13 +55,14 @@ export const verifyRecord = (pub, r) => verify(pub, recPayload(r), r.sig)
 
 /**
  * What binds a DHT record (see dht.js) to the machine that wrote it: its machine key signs the
- * network, the epoch, the Ed25519 key the record is stored under, its addresses and when it was made.
- * @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r
+ * network, the epoch, the Ed25519 key the record is stored under, its addresses, when it was made, and
+ * the blind relay it runs, if it runs one.
+ * @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number, relay?: string }} r
  */
-const dhtPayload = r => JSON.stringify(['nattermatic-dht-1', r.net, r.epoch, r.pub, r.addrs, r.at])
-/** @param {string} key PEM @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r */
+const dhtPayload = r => JSON.stringify(['nattermatic-dht-1', r.net, r.epoch, r.pub, r.addrs, r.at, r.relay ?? ''])
+/** @param {string} key PEM @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number, relay?: string }} r */
 export const signDhtRecord = (key, r) => sign(key, dhtPayload(r))
-/** @param {crypto.KeyLike} pub @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number }} r @param {unknown} sig */
+/** @param {crypto.KeyLike} pub @param {{ net: string, epoch: number, pub: string, addrs: string[], at: number, relay?: string }} r @param {unknown} sig */
 export const verifyDhtRecord = (pub, r, sig) => verify(pub, dhtPayload(r), sig)
 
 /** A fresh discovery key (shared by members, only ever sent over member TLS connections). */

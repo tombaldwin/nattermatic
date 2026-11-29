@@ -94,7 +94,7 @@ const { metafile } = await esbuild.build({
   legalComments: 'none',
   // DHT discovery (opt-in, src/dht.js) needs native addons a single executable can't carry: without it,
   // the app's node says so and finds machines the other ways
-  external: ['hyperdht'],
+  external: ['hyperdht', 'blind-relay'],
 })
 // the shebang line has no meaning inside the executable
 fs.writeFileSync(mainJs, fs.readFileSync(mainJs, 'utf8').replace(/^#!.*\n/, ''))

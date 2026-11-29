@@ -1,7 +1,7 @@
-# Design: finding members on a DHT (Natterama stage 1a)
+# Design: finding and reaching members through a DHT (Natterama stages 1a and 1b)
 
-Status: built on the `natterama` branch, off unless `"dht": true` is set. Stage 1b (hole punching and
-a blind relay) waits for a go.
+Status: built on the `natterama` branch, off unless `"dht": true` is set. 1a finds machines; 1b
+connects to them through the DHT (hole punching, with a blind relay as fallback).
 
 ## What it does
 
@@ -64,14 +64,15 @@ beacon's).
 
 `dhtAddrs` from config.json if set; otherwise the public address the DHT sees with the node's port
 (useful only with a forwarded port or on IPv6), then the machine's LAN and Tailscale IPv4 addresses.
-Only members can read them. Reaching a machine behind another router without a forwarded port,
-public IPv6 or Tailscale needs stage 1b.
+Only members can read them. A machine behind another router, with none of those, is reached through
+the DHT instead (stage 1b, below).
 
 ## Config
 
 `dht` (bool, default false; `NATTERMATIC_DHT=1`), `dhtBootstrap` (list of `host:port`; default
 HyperDHT's public bootstrap nodes; `NATTERMATIC_DHT_BOOTSTRAP`), `dhtAddrs` (list of `ip:port`).
-`hyperdht` is an optional dependency with native addons (`sodium-native`, `udx-native`): the single
+`dhtRelays` (HyperDHT keys, hex, of blind relays to use) and `dhtRelayServe` (bool: run one).
+`hyperdht` and `blind-relay` are optional dependencies; hyperdht has native addons (`sodium-native`, `udx-native`): the single
 executable app can't bundle it, and a node that can't load it logs that and goes on without.
 
 ## Threats
@@ -90,6 +91,40 @@ executable app can't bundle it, and a node that can't load it logs that and goes
 - **Amplification**: at most 256 keys are taken from a lookup, records are fetched 8 at a time, and
   probes go through the existing limits (8 at once, 2 per machine, 10 minutes after a failure).
 
+## Stage 1b: connecting through the DHT
+
+A record says where a machine takes TCP connections, but a machine behind another router usually takes
+none. So each machine also takes HyperDHT connections under its key for the hour (the key the record
+is stored under), and a member that no address reaches is dialled there:
+
+- **The transport is today's, inside.** The HyperDHT connection (Noise, over UDP, after a hole punch)
+  carries the same TLS connection as the port does: the gate, the server's identity proof, then the
+  client's, each signing that TLS session. Incoming DHT connections go to the node's own TLS server
+  (`server.emit('connection')`). Encrypted twice, but no protocol change, and a DHT connection proves
+  nothing by itself. It has no remote address, so nothing that checks for a loopback client (the local
+  API) can take it for one.
+- **When.** `call` (src/peers.js) tries TCP first and the DHT if that fails, or the DHT first for a
+  member it last reached that way; an address that answers again (a beacon at home) puts TCP first.
+  `learnPublished` greets a member through the DHT when none of its published addresses answers.
+- **Relays.** If no hole can be punched (both ends behind NATs that change ports per destination,
+  about a third of cases elsewhere), the dial is tried again through a blind relay, and that machine is
+  dialled through the relay straight away for 10 minutes. A relay carries only what can't go direct.
+  Relays come from `dhtRelays` in config.json (HyperDHT keys), or from members: a machine with
+  `dhtRelayServe: true` (one that can be reached from outside: a home server, a forwarded port, public
+  IPv6) runs one under a key from its seed, and puts that key in its record, signed. A blind relay pairs
+  two UDP streams it can't read: it sees addresses, timing and sizes.
+- **Keys move.** At a new hour a machine listens on the new key, and the last hour's keeps taking
+  connections for 15 minutes (members look up every 10). After a removal the old key stops at once (the
+  removed machine may know it) and members look up again after 3 and 15 s; a dial to a key that's gone
+  asks for a lookup within 5 s, whatever the backoff.
+- **Limits.** 64 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
+  and meets the gate, as at the TCP port.
+
+Measuring across real routers needs two machines: `scripts/dht-pair.mjs` runs a throwaway two-machine
+network (never your own) and pings across it, reporting round trips, TCP or DHT, hole punches by kind,
+direct and relayed dials, and the longest gap without an answer (switch networks to measure
+reconnecting).
+
 ## Measured (scripts/scale.mjs, one Mac, 2026-11-29)
 
-See docs/scale.md, *DHT discovery*.
+See docs/scale.md, *DHT discovery* and *DHT connections*.

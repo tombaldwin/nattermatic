@@ -979,5 +979,29 @@ await run(async () => {
     }
   })
 
+  await step('two machines whose addresses don\'t answer reach each other through the DHT itself', async () => {
+    // as behind two routers: each publishes an address nothing answers at, so only a DHT connection reaches it
+    const { default: createTestnet } = await import('hyperdht/testnet.js')
+    const tn = await createTestnet(4)
+    try {
+      const dht = { dht: true, dhtBootstrap: tn.bootstrap.map(b => `${b.host}:${b.port}`), dhtAddrs: ['127.0.0.1:1'], discovery: false, peers: [], routes: {} }
+      for (const n of ['g', 'h']) { await stopNode(n); fs.rmSync(path.join(ROOT, n), { recursive: true, force: true }) }
+      home('g', dht)
+      home('h', dht)
+      await Promise.all(['g', 'h'].map(startNode))
+      const hal = await adapter('h', 'hal')
+      await waitFor(() => /h\.test reached through the DHT/.test(fs.readFileSync(path.join(ROOT, 'g', 'node.log'), 'utf8')), 30_000, 'g to reach h through the DHT')
+      cli('g', 'send', 'hal@h.test', 'through the DHT')
+      await waitFor(() => hal.got.some(m => m.body === 'through the DHT'), 15_000, 'delivery')
+      const st = JSON.parse(cli('g', 'status'))
+      assert.ok(st.dht.running && st.dht.punches, 'status shows the DHT and its counters')
+      assert.ok(!st.peers.some(p => p.host === 'h.test' && p.addr), 'no TCP address was ever verified for h')
+      await hal.close()
+    } finally {
+      await stopNode('g'); await stopNode('h')
+      await tn.destroy()
+    }
+  })
+
   await bob.close()
 })

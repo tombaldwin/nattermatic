@@ -65,6 +65,7 @@
   "author": "Tom Baldwin",
   "license": "MIT",
   "optionalDependencies": {
+    "blind-relay": "^1.6.1",
     "hyperdht": "^6.37.0"
   }
 }
