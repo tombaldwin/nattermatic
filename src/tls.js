@@ -98,7 +98,7 @@ async function readAll(res, max) {
  *   identity: import('./types.js').Identity,
  *   accept: Map<string, crypto.KeyObject>, dks: string[], timeout?: number, signal?: AbortSignal,
  *   anyProto?: boolean, deadline?: number,
- *   connect?: () => Promise<import('node:stream').Duplex>,
+ *   connect?: () => Promise<import('node:stream').Duplex>, reuse?: string,
  * }} AuthOpts
  * accept: the machines we are willing to be talking to (fingerprint -> public key)
  * dks: the network's discovery keys (oldest first), which open the gate
@@ -107,7 +107,43 @@ async function readAll(res, max) {
  * deadline: ms the whole exchange may take (authedRequest), when the caller can't wait for the usual limit
  * connect: run the connection over this stream (a HyperDHT connection, see dht.js) instead of TCP to
  *   `addr`, which then only names it in messages. The TLS and both identity proofs inside are the same
+ * reuse: keep the connection afterwards, under this name, and send the next request with the same name
+ *   on it if it's still open (see `idle`)
  */
+
+// ---- connections kept for reuse ----
+// A connection through the DHT costs a lookup and a hole punch (or a relay session) before TLS even
+// starts, so with `reuse` the connection is kept once its response is read, and the next request under
+// the same name goes on it: the server has already proved itself on it, and our proof is bound to it.
+// The server keeps it at its end as long as it keeps any connection (node.js), and checks on every
+// request that we're still a member; we check, before reusing it, that we still accept the machine
+// that proved itself on it. One idle connection per name: a request while it's in use makes another.
+const IDLE_MS = 45_000                 // less than the server keeps an idle DHT connection (node.js: 60 s)
+const REUSED_WAIT = 1_500              // silence waited out on a kept connection before trying a new one
+/** @typedef {{ agent: https.Agent, sock: tls.TLSSocket, peerFp: string, base: { host: string, port: number, agent: https.Agent, servername: string } }} Conn */
+/** @type {Map<string, { conn: Conn, timer: ReturnType<typeof setTimeout> }>} */
+const idle = new Map()
+/** An idle connection under `name` to a machine we still accept, or null. @param {string} name @param {Map<string, crypto.KeyObject>} accept */
+function takeIdle(name, accept) {
+  const e = idle.get(name)
+  if (!e) return null
+  idle.delete(name)
+  clearTimeout(e.timer)
+  if (e.conn.sock.destroyed || !e.conn.sock.writable || !accept.has(e.conn.peerFp)) { e.conn.agent.destroy(); return null }
+  return e.conn
+}
+/** @param {string} name @param {Conn} conn */
+function park(name, conn) {
+  if (idle.has(name) || conn.sock.destroyed) return conn.agent.destroy()
+  const timer = setTimeout(() => { if (idle.get(name)?.conn === conn) idle.delete(name); conn.agent.destroy() }, IDLE_MS)
+  timer.unref?.()
+  idle.set(name, { conn, timer })
+  conn.sock.once('close', () => { if (idle.get(name)?.conn === conn) { clearTimeout(timer); idle.delete(name) } })
+}
+/** Close every idle connection (a node stopping, a test ending). */
+export function closeIdle() { for (const [name, e] of idle) { clearTimeout(e.timer); idle.delete(name); e.conn.agent.destroy() } }
+/** A reused connection broke before any answer: the request is sent again on a new one. */
+class Stale extends Error {}
 
 /** An agent whose one connection is TLS over a stream it's given, not a TCP connection it makes. */
 class StreamAgent extends https.Agent {
@@ -121,9 +157,18 @@ class StreamAgent extends https.Agent {
  * A request to the machine at `addr`, which must prove it holds one of `accept`'s keys before we
  * reveal who we are or send a byte of the request. Resolves once the response headers arrive.
  * @param {AuthOpts} o
- * @returns {Promise<{ res: import('node:http').IncomingMessage, peerFp: string }>}
+ * @returns {Promise<{ res: import('node:http').IncomingMessage, peerFp: string, reused: boolean }>}
  */
 export async function authedRaw(o) {
+  if (o.reuse) {
+    const conn = takeIdle(o.reuse, o.accept)
+    if (conn) {
+      try { return { res: await secondStep(o, conn, true), peerFp: conn.peerFp, reused: true } } catch (e) {
+        conn.agent.destroy()
+        if (!(e instanceof Stale)) throw e
+      }
+    }
+  }
   // The first step answers to anyone at the address, who has proved nothing yet. The timeout below only
   // notices silence, so someone sending a byte now and then would otherwise hold this open for good.
   const first = new AbortController()
@@ -180,23 +225,7 @@ export async function authedRaw(o) {
     if (!key || !checkAuth(key, 'server', ekm, who.sig)) throw notExpected()
     const peerFp = String(who.fp)
     clearTimeout(limit)
-
-    // 2. the request, carrying our own signed identity, on the same connection only
-    const body = o.body ?? ''
-    const proof = `${o.identity.fp}.${proveAuth(o.identity.key, 'client', ekm)}`
-    const res = await new Promise((resolve, reject) => {
-      const req = https.request({
-        ...base, signal: o.signal, method: o.method || 'GET', path: o.path,
-        headers: { ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}), ...o.headers, 'x-agentlink-auth': proof },
-      }, resolve)
-      req.setTimeout(o.timeout ?? 4000, () => req.destroy(new TimeoutError()))
-      req.on('error', e => reject(mapErr(e)))
-      // nothing is written until the request has the connection the server proved itself on
-      req.on('socket', s => { if (s === sock) req.end(body); else req.destroy(new PinError('the connection was replaced before the request was sent')) })
-    })
-    const used = agent
-    res.once('close', () => used.destroy())
-    return { res, peerFp }
+    return { res: await secondStep(o, { agent, sock, peerFp, base }, false), peerFp, reused: false }
   } catch (e) {
     clearTimeout(limit)
     agent?.destroy()
@@ -205,19 +234,52 @@ export async function authedRaw(o) {
 }
 
 /**
+ * 2. the request, carrying our own signed identity, on the connection the server proved itself on only.
+ * The connection is closed once the response is read, or kept under `o.reuse`.
+ * @param {AuthOpts} o @param {Conn} conn @param {boolean} reused (a failure before any answer is then Stale)
+ * @returns {Promise<import('node:http').IncomingMessage>}
+ */
+async function secondStep(o, conn, reused) {
+  const { sock, base } = conn
+  const body = o.body ?? ''
+  const proof = `${o.identity.fp}.${proveAuth(o.identity.key, 'client', exporterOf(sock))}`
+  /** @type {import('node:http').IncomingMessage} */
+  const res = await new Promise((resolve, reject) => {
+    const req = https.request({
+      ...base, signal: o.signal, method: o.method || 'GET', path: o.path,
+      headers: { ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}), ...o.headers, 'x-agentlink-auth': proof },
+    }, resolve)
+    // on a kept connection, silence is given less time: it may have gone with a network change
+    req.setTimeout(reused ? Math.min(o.timeout ?? 4000, REUSED_WAIT) : o.timeout ?? 4000, () => req.destroy(new TimeoutError()))
+    // a kept connection that closed meanwhile, or went quiet: sent again on a new one. No answer came,
+    // so this can send a request twice if the server acted on it and the answer was lost; requests
+    // between members are safe to repeat (a message carries its id, a hello and a claim say the same again)
+    req.on('error', e => reject(reused && !o.signal?.aborted ? new Stale(String(/** @type {any} */ (e)?.message ?? e)) : mapErr(e)))
+    // nothing is written until the request has the connection the server proved itself on
+    req.on('socket', s => { if (s === sock) req.end(body); else req.destroy(reused ? new Stale('closed') : new PinError('the connection was replaced before the request was sent')) })
+  })
+  const name = o.reuse
+  res.once('close', () => {
+    if (name && res.complete && res.headers.connection !== 'close' && !sock.destroyed) park(name, conn)
+    else conn.agent.destroy()
+  })
+  return res
+}
+
+/**
  * authedRaw, reading the (bounded) response body.
  * @param {AuthOpts} o @param {number} [max] largest response body accepted
- * @returns {Promise<{ status: number, text: string, peerFp: string }>}
+ * @returns {Promise<{ status: number, text: string, peerFp: string, reused: boolean }>}
  */
 export async function authedRequest(o, max = MAX_BODY) {
   // the whole exchange has an end, however slowly the other side trickles it out
   const whole = new AbortController()
   const limit = setTimeout(() => whole.abort(), o.deadline ?? 3 * (o.timeout || 4000) + max / MIN_RATE)
   try {
-    const { res, peerFp } = await authedRaw({ ...o, signal: o.signal ? AbortSignal.any([o.signal, whole.signal]) : whole.signal })
+    const { res, peerFp, reused } = await authedRaw({ ...o, signal: o.signal ? AbortSignal.any([o.signal, whole.signal]) : whole.signal })
     const text = await readAll(res, max)
     if (whole.signal.aborted) throw new TimeoutError()     // a body with no length just stops: that isn't its end
-    return { status: res.statusCode || 0, text, peerFp }
+    return { status: res.statusCode || 0, text, peerFp, reused }
   } catch (e) {
     throw whole.signal.aborted ? new TimeoutError() : e
   } finally { clearTimeout(limit) }

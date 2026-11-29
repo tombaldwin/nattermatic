@@ -124,7 +124,13 @@ is stored under), and a member that no address reaches is dialled there:
   connections for 15 minutes (members look up every 10). After a removal the old key stops at once (the
   removed machine may know it) and members look up again after 3 and 15 s; a dial to a key that's gone
   asks for a lookup within 5 s, whatever the backoff.
-- **Limits.** 64 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
+- **Kept open.** A connection through the DHT is kept once its answer is read, and the next request to
+  that machine goes on it, for up to 45 s idle (the server keeps it 60 s): the TLS session and both
+  proofs stand, and the server still checks on each request that the client is a member, as the client
+  checks it still accepts the server before reusing it. A kept connection that has closed, or stays
+  silent for 1.5 s, is replaced by a new one and the request sent again (requests between members are
+  safe to repeat: a message carries its id).
+- **Limits.** 256 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
   and meets the gate, as at the TCP port.
 
 `scripts/nat-lab.mjs` measures this behind NAT routers in Docker (cone and symmetric, and a machine

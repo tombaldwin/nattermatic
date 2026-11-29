@@ -13,7 +13,7 @@ import createTestnet from 'hyperdht/testnet.js'
 import BlindRelay from 'blind-relay'
 import { newIdentity } from '../../src/cert.js'
 import { Roster } from '../../src/roster.js'
-import { exporterOf, PROTO } from '../../src/tls.js'
+import { exporterOf, PROTO, authedRequest, closeIdle } from '../../src/tls.js'
 import { proveAuth } from '../../src/crypto.js'
 import { createPeers } from '../../src/peers.js'
 import { startDht } from '../../src/dht.js'
@@ -38,7 +38,10 @@ function bServer() {
     req.resume()
     req.on('end', () => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}') })
   })
-  return { s, asked }
+  /** @type {import('node:net').Socket[]} */
+  const conns = []
+  s.on('secureConnection', c => conns.push(c))
+  return { s, asked, conns }
 }
 
 /** @param {string} root @param {string} name @param {import('../../src/types.js').Identity} id @param {string[]} bootstrap @param {object} [extra] */
@@ -73,6 +76,7 @@ test('a member no address reaches is reached through the DHT, and tried that way
     const logs = []
     const Bm = /** @type {any} */ (roster.members.get(B.fp))
     const noop = { run: () => ({ changes: 0 }), get: () => undefined, all: () => [] }
+    let dials = 0
     const peers = createPeers(/** @type {any} */ ({
       cfg: { host: 'a.test', port: 7777, routes: {}, peers: [] }, me: A, roster,
       q: new Proxy({}, { get: (_, k) => k === 'upsertPeer' ? { run: (/** @type {string} */ h, /** @type {string|null} */ addr) => { const r = rows.get(h) ?? { host: h, addr: null }; if (addr) r.addr = addr; rows.set(h, r); return { changes: 1 } } } : noop }),
@@ -80,7 +84,7 @@ test('a member no address reaches is reached through the DHT, and tried that way
       log: (/** @type {unknown[]} */ ...x) => logs.push(x.join(' ')),
       isSelf: (/** @type {string} */ h) => h === 'a.test', member: (/** @type {string} */ h) => h === 'b.test' ? Bm : undefined,
       removedHost: () => false, adoptSelfAlias: () => false, mergeRoster: () => false, kick: () => {},
-      dial: (/** @type {string} */ pub) => dhtA.dial(pub),
+      dial: (/** @type {string} */ pub) => { dials++; return dhtA.dial(pub) },
     }))
     await peers.learnPublished('b.test', rec.addrs, rec.pub)
     assert.deepEqual(b.asked.map(x => x.path), ['/v1/hello'], 'greeted through the DHT')
@@ -91,13 +95,50 @@ test('a member no address reaches is reached through the DHT, and tried that way
     await peers.call('b.test', 'GET', '/v1/sessions')
     assert.deepEqual(b.asked.map(x => x.path), ['/v1/hello', '/v1/sessions'])
     assert.ok(Date.now() - t < 10_000)
+    assert.equal(dials, 1, 'the connection the hello made is kept, and the next request goes on it')
+    // b closes it (idle too long, say): the next request finds it closed and dials again
+    for (const c of b.conns) c.destroy()
+    await sleep(200)
+    await peers.call('b.test', 'GET', '/v1/sessions')
+    assert.equal(dials, 2)
+    assert.equal(b.asked.length, 3)
     const st = dhtA.dhtStats()
     assert.ok(st.punches && st.relaying, 'HyperDHT\'s counters are shown')
     assert.equal(typeof st.nat.firewalled, 'boolean', 'and how HyperDHT sees its NAT')
   } finally {
+    closeIdle()
     await dhtA?.stop(); await dhtB?.stop()
     await tn.destroy()
     fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a kept connection is used only for a machine still accepted, and one that went quiet is replaced', { timeout: 30_000 }, async () => {
+  const b = bServer(), conns = b.conns
+  await new Promise(r => b.s.listen(0, '127.0.0.1', () => r(undefined)))
+  const addr = `127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (b.s.address()).port}`
+  const o = { addr, path: '/v1/sessions', identity: A, accept: new Map([[B.fp, /** @type {any} */ (roster.members.get(B.fp)).publicKey]]), dks: roster.tagDks(), reuse: 'b', timeout: 3000 }
+  try {
+    assert.equal((await authedRequest(o)).reused, false)
+    assert.equal((await authedRequest(o)).reused, true)
+    assert.equal(conns.length, 1)
+    // no longer accepted (removed, say): the kept connection isn't used, and a new one finds a key we don't take
+    await assert.rejects(authedRequest({ ...o, accept: new Map() }))
+    assert.equal(conns.length, 2)
+    // a kept connection that goes quiet (its packets lost, as when a laptop moves): replaced after a short wait
+    await authedRequest(o)
+    const kept = conns.length
+    conns[kept - 1].pause()
+    conns[kept - 1].removeAllListeners('data')
+    const t = Date.now()
+    const r = await authedRequest(o)
+    assert.equal(r.reused, false)
+    assert.ok(Date.now() - t < 3000, 'sooner than the request\'s own timeout')
+    assert.equal(conns.length, kept + 1)
+  } finally {
+    closeIdle()
+    b.s.closeAllConnections()
+    await new Promise(r => b.s.close(r))
   }
 })
 

@@ -532,6 +532,7 @@ function dhtTransport(st) {
   return {
     dialed, dialFailed: sum(s => s.stats?.out?.['dht/dialFailed']?.requests), dialMeanMs: dialed ? round(dialMs / dialed) : null,
     dialedWithRelay: sum(s => s.stats?.out?.['dht/dialedWithRelay']?.requests),
+    reused: sum(s => s.stats?.out?.['dht/reused']?.requests),
     accepted: sum(s => s.stats?.out?.['dht/accepted']?.requests),
     punches: { consistent: sum(s => s.dht?.punches?.consistent), random: sum(s => s.dht?.punches?.random), open: sum(s => s.dht?.punches?.open) },
     relaying: { attempts: sum(s => s.dht?.relaying?.attempts), successes: sum(s => s.dht?.relaying?.successes), aborts: sum(s => s.dht?.relaying?.aborts) },
@@ -1009,7 +1010,7 @@ function summary(r) {
   if (s.leases && !s.leases.failed) lines.push(`leases: ${s.leases.grants} grants/${s.leases.claims} claims; grant p50 ${s.leases.grantMs.p50} p99 ${s.leases.grantMs.p99} ms; fairness cv ${s.leases.fairness.cv}, starved ${s.leases.fairness.starved}; waiters max ${s.leases.waitersMaxAtOnce}; errors ${s.leases.errorCount}`)
   if (s.churn && !s.churn.failed) lines.push(`churn: ${s.churn.stopped} down ${s.churn.downSec} s; ${s.churn.delivered}/${s.churn.sent} delivered, lost ${s.churn.lost}; copies held ${s.churn.heldCopiesOnOthers}; caught up ${s.churn.catchUpMs} ms after restart`)
   if (r.startup?.dhtReachAll) lines.push(`dht: every node reached every other in ${r.startup.dhtReachAll.allMs === null ? 'never' : `${(r.startup.dhtReachAll.allMs / 1000).toFixed(1)} s`} (p50 ${r.startup.dhtReachAll.p50} ms)`)
-  if (s.dht?.transport) lines.push(`dht connections: ${s.dht.transport.dialed} dialled direct, ${s.dht.transport.dialedWithRelay} through a relay (${s.dht.transport.dialFailed} failed), mean ${s.dht.transport.dialMeanMs} ms; ${s.dht.transport.accepted} accepted; punches ${JSON.stringify(s.dht.transport.punches)}; relaying ${JSON.stringify(s.dht.transport.relaying)}`)
+  if (s.dht?.transport) lines.push(`dht connections: ${s.dht.transport.dialed} dialled direct, ${s.dht.transport.dialedWithRelay} through a relay (${s.dht.transport.dialFailed} failed), mean ${s.dht.transport.dialMeanMs} ms; ${s.dht.transport.reused} requests on kept connections; ${s.dht.transport.accepted} accepted; punches ${JSON.stringify(s.dht.transport.punches)}; relaying ${JSON.stringify(s.dht.transport.relaying)}`)
   if (s.dht && !s.dht.failed) lines.push(`dht: ${s.dht.found}/${s.dht.records} records found in ${s.dht.lookupMs} ms; record gone after a crash ${s.dht.linger.crashedMs ?? `>${s.dht.linger.windowMin} min`}, after a clean stop ${s.dht.linger.stoppedMs ?? `>${s.dht.linger.windowMin} min`} ms; back after restart ${s.dht.linger.backMs} ms; per node per min ${JSON.stringify(s.dht.perNodePerMin)}`)
   if (s.removal?.dhtAfterRemoval) lines.push(`removal: member records a removed machine finds on the DHT with its old key: ${s.removal.dhtAfterRemoval.membersFoundWithOldKey}`)
   if (s.removal && !s.removal.failed) lines.push(`removal: one machine dropped by all in ${s.removal.single.allMs} ms (p50 ${s.removal.single.p50})${s.removal.burst ? `; a burst of ${s.removal.burst.removed} more in ${s.removal.burst.allMs} ms (p50 ${s.removal.burst.p50})` : ''}; removed machines' messages delivered ${s.removal.removedMessagesDelivered}`)

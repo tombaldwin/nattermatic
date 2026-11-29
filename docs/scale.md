@@ -267,11 +267,24 @@ had stopped. The first answer comes 7–8 s after a machine starts (b starts a f
   every exchange goes through the relay. HyperDHT can sometimes punch through one symmetric NAT by
   guessing ports, but that takes longer than the 10 s a direct dial is given, and the relay answers
   meanwhile.
-- A new HyperDHT connection is made for every request (about 90 dials for 45 pings each way). Each is
-  quick here, but on the public DHT a dial took 0.45 s (above), and each relayed one is a relay session.
-  Keeping connections open between requests is the next step.
-- Moving networks costs about one ping: since every request dials afresh, the next one finds the
-  machine where it now is.
+- These first runs made a new HyperDHT connection for every request (about 90 dials for 45 pings each
+  way): quick here, but on the public DHT a dial took 0.45 s (above), and each relayed one is a relay
+  session. Moving networks cost about one ping, since every request dialled afresh.
+
+Then with connections kept for reuse (tls.js: up to 45 s idle; the server keeps them 60 s):
+
+| routers (a–b) | answered | round trip p50 | dials: direct / relayed / failed | requests on kept connections | after b moves |
+|---|---|---|---|---|---|
+| cone–cone | 23/23, 22/23 | 26–30 ms | 3 / 0 / 1 | 85 | one ping took 2.6 s; nothing lost |
+| cone–symmetric | 23/23, 22/23 | 29–32 ms | 1 / 2 / 1 | 85 | |
+| symmetric–symmetric | 23/23, 22/23 | 27–30 ms | 0 / 3 / 1 | 85 | about one slow ping; nothing lost |
+
+- A dial or two per run instead of 90, and a round trip about 20 ms shorter (no lookup or punch
+  first). When b moves, its kept connection goes quiet: the next request waits 1.5 s on it, then dials
+  afresh and finds b where it now is.
+- Kept connections help machines in conversation. A network that's mostly idle gains little: a hello
+  comes every 1–3 minutes, after its connection has gone (the scale harness's N=10 DHT-only run, with
+  messages to a random member every 5 s, dialled 117 times against 113 before).
 - The first lab runs had every dial relayed, and raw HyperDHT couldn't punch either: the routers
   accepted unsolicited packets to themselves, which left a conntrack entry for the very flow a punch
   then opened from inside, so the NAT moved that flow to another port. Real routers drop such

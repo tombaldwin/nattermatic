@@ -257,8 +257,10 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const target = dht ? 'the DHT' : tcpTarget
     const connect = dht && dial ? () => dial(dht) : undefined
     try {
-      const r = await authedRequest({ addr: target, connect, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
+      // a connection through the DHT is kept for the next request to this machine under this key (tls.js)
+      const r = await authedRequest({ addr: target, connect, reuse: connect ? `dht:${dht}` : undefined, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
       if (stats?.on) stats.add('out', path, Buffer.byteLength(body), Buffer.byteLength(r.text))
+      if (stats?.on && connect && r.reused) stats.add('out', 'dht/reused', 0, 0)
       if (!probe) noteReach(host, null)
       return r
     } catch (e) {

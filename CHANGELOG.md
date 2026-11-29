@@ -19,8 +19,10 @@
   if it can't, the connection goes through a blind relay, which can't read it. The same TLS connection
   and identity checks run inside, so nothing else changes. A machine that can be reached from outside
   can run a relay for the others with `"dhtRelayServe": true`; its key travels in its signed record, and
-  relays from `dhtRelays` are used too. `scripts/dht-pair.mjs` measures a pair of machines on two
-  networks.
+  relays from `dhtRelays` are used too. A connection through the DHT is kept for up to 45 s after a
+  request, and the next request to that machine goes on it, so machines in conversation don't look each
+  other up and punch a hole for every message. `scripts/nat-lab.mjs` tries it behind NAT routers in
+  Docker, and `scripts/dht-pair.mjs` measures a pair of machines on two real networks.
 - **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
   intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
   machines that started together (a whole network after a power cut, or a scale test) drift apart

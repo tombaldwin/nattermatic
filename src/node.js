@@ -19,7 +19,7 @@ import { startDht } from './dht.js'
 import { gateOk, proveAuth, checkAuth } from './crypto.js'
 import { fingerprint, shortFp, newIdentity } from './cert.js'
 import { Roster, MAX_ROSTER_BYTES, recordBudget } from './roster.js'
-import { exporterOf, PROTO, MAX_BODY as MAX_REQ } from './tls.js'
+import { exporterOf, PROTO, MAX_BODY as MAX_REQ, closeIdle } from './tls.js'
 import { SEA, PKG_ROOT, readAsset, appBundle } from './self.js'
 import { renameOldDb } from './legacy.js'
 import { httpErr } from './errors.js'
@@ -36,6 +36,7 @@ const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity ch
 const MAX_NEWCOMER_REQ = 2 * MAX_ROSTER_BYTES   // a new member's first hello, read before it has proved its key
 const MAX_JOIN_CHAIN = 4               // add records an unknown client may submit (it, whoever added it, ...)
 const HELLO_EVERY = 120_000
+const DHT_KEEP_IDLE_MS = 60_000      // an idle connection through the DHT is kept this long (tls.js reuses it for 45 s)
 const HELLO_JITTER = 0.5               // each wait between rounds is drawn from HELLO_EVERY × (1 ± this)
 const PEER_FORGET_MS = 30 * 86400_000
 const PEERS_WAIT_MS = 5000             // `peers` answers by then: a machine that slow counts as offline
@@ -81,7 +82,18 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const stats = createStats(process.env.NATTERMATIC_STATS === '1')
   /** @type {WeakMap<import('node:net').Socket, string>} connection -> the route it served (after the identity exchange) */
   const served = new WeakMap()
-  if (stats.on) server.on('connection', (/** @type {import('node:net').Socket} */ sock) => sock.once('close', () => stats.wire(served.get(sock) || '/v1/auth', sock.bytesRead || 0, sock.bytesWritten || 0)))
+  /** @param {import('node:net').Socket} sock */
+  const countWire = sock => sock.once('close', () => stats.wire(served.get(sock) || '/v1/auth', sock.bytesRead || 0, sock.bytesWritten || 0))
+  if (stats.on) server.on('connection', countWire)
+  // Connections through the DHT (dht.js) are served apart, by the same handler, but kept open a minute
+  // when idle rather than Node's 5 s: a member sends its next request on the same one (tls.js, `reuse`),
+  // since a new one costs a lookup and a hole punch. That lets nobody hold one longer than they already
+  // could (a connection that sends nothing is kept as long, by Node's 60 s header timeout), and dht.js
+  // caps how many there are.
+  const dhtServer = https.createServer(tlsOpts(newIdentity()), (req, res) => onRequest(req, res))
+  dhtServer.keepAliveTimeout = DHT_KEEP_IDLE_MS
+  dhtServer.on('tlsClientError', () => {})
+  if (stats.on) dhtServer.on('connection', countWire)
   await new Promise(/** @param {(v?: void) => void} resolve */ (resolve, reject) => {
     server.once('error', reject)
     server.listen(cfg.port, () => { server.off('error', reject); resolve() })
@@ -606,7 +618,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   }, log) : null
   // members' own records on HyperDHT: only hints too, each address probed like a beacon's (see dht.js)
   // and connections that come in through the DHT (stage 1b) go to the same TLS server as the port's
-  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: conn => server.emit('connection', conn), onPeer: ({ fp, host, addrs, pub }) => {
+  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: conn => dhtServer.emit('connection', conn), onPeer: ({ fp, host, addrs, pub }) => {
     const m = roster.members.get(fp)
     if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs, pub)
   } }).then(d => { if (closing) void d?.stop(); else dht = d }) : null
@@ -649,6 +661,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     // stops cleanly isn't still announced for the 20 minutes the DHT keeps an announcement
     const dhtStopped = dhtReady ? Promise.race([dhtReady.then(() => dht?.stop()), new Promise(r => setTimeout(r, 2000))]) : Promise.resolve()
     server.close()
+    closeIdle(); dhtServer.closeAllConnections()
     server.closeAllConnections?.()
     void dhtStopped.then(() => setTimeout(() => { try { db.close() } catch {}; process.exit(0) }, 300))
   }

@@ -201,10 +201,10 @@ try {
       rows.push({ nat: kind, side: side === 'host' ? 'a' : 'b', ...(s ? {
         answered: `${s.answered}/${s.pings}`, rttP50: s.rttMs?.p50, rttP95: s.rttMs?.p95, longestGapS: Math.round(s.longestGapMs / 100) / 10,
         via: s.via, randomized: s.nat?.randomized, punches: s.punches, relaying: s.relaying,
-        dials: `${s.dialed} direct / ${s.dialedWithRelay} relay / ${s.dialFailed} failed`, dialMeanMs: s.dialMeanMs,
+        dials: `${s.dialed} direct / ${s.dialedWithRelay} relay / ${s.dialFailed} failed`, reused: s.reused, dialMeanMs: s.dialMeanMs,
       } : { answered: 'no summary' }) })
     }
-    log(`${kind}: ${rows.slice(-2).map(x => `${x.side} ${x.answered} answered, p50 ${x.rttP50} ms, longest gap ${x.longestGapS} s, ${x.dials}`).join('; ')}`)
+    log(`${kind}: ${rows.slice(-2).map(x => `${x.side} ${x.answered} answered, p50 ${x.rttP50} ms, longest gap ${x.longestGapS} s, ${x.dials}, ${x.reused} reused`).join('; ')}`)
   }
   rows.push({ relayLog: docker(['logs', '--tail', '1', 'natlab-wan'], { ok: true }) })
 } finally {

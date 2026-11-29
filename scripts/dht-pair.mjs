@@ -132,7 +132,7 @@ async function dhtNow() {
   return {
     via: st?.dht?.via?.includes(other) ? 'dht' : st?.peers?.some((/** @type {any} */ p) => p.host === other && p.addr) ? 'tcp' : '?',
     nat: st?.dht?.nat, punches: st?.dht?.punches, relaying: st?.dht?.relaying, relay: st?.dht?.relay ? { ...st.dht.relay, key: undefined } : null,
-    dialed: o['dht/dialed']?.requests ?? 0, dialedWithRelay: o['dht/dialedWithRelay']?.requests ?? 0, dialFailed: o['dht/dialFailed']?.requests ?? 0,
+    dialed: o['dht/dialed']?.requests ?? 0, dialedWithRelay: o['dht/dialedWithRelay']?.requests ?? 0, dialFailed: o['dht/dialFailed']?.requests ?? 0, reused: o['dht/reused']?.requests ?? 0,
     dialMeanMs: o['dht/dialed']?.requests ? Math.round(o['dht/dialed'].bytes_out / o['dht/dialed'].requests) : null,
   }
 }
@@ -169,6 +169,6 @@ while (!stopping) {
   pings.push(p)
   const r = /** @type {any} */ (await local.req('POST', '/local/send', { from: 'pair', to: `pair@${other}`, body: JSON.stringify({ kind: 'ping', seq: p.seq }) }).catch(e => ({ status: String(e.message || e) })))
   const prev = pings.at(-2)
-  log(`#${p.seq} ${r?.status ?? '?'} via ${d.via}; last rtt ${prev?.rtt ?? '-'} ms; dials ${d.dialed} direct / ${d.dialedWithRelay} relay / ${d.dialFailed} failed (mean ${d.dialMeanMs ?? '-'} ms); punches ${JSON.stringify(d.punches)}; relaying ${JSON.stringify(d.relaying)}`)
+  log(`#${p.seq} ${r?.status ?? '?'} via ${d.via}; last rtt ${prev?.rtt ?? '-'} ms; dials ${d.dialed} direct / ${d.dialedWithRelay} relay / ${d.dialFailed} failed (mean ${d.dialMeanMs ?? '-'} ms), ${d.reused} on kept connections; punches ${JSON.stringify(d.punches)}; relaying ${JSON.stringify(d.relaying)}`)
   await sleep(every)
 }
