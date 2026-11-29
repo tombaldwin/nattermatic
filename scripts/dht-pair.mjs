@@ -12,6 +12,10 @@
 // sleep a laptop, to measure reconnecting). The summary goes to results/dht-pair-<side>.json.
 //   --dht-only   publish an address nothing answers at, so only a DHT connection can reach this machine
 //   --relay      this machine runs a blind relay for the other (it must be reachable from outside)
+//   --relays k,… blind relays (HyperDHT keys, hex) to use when no hole can be punched
+//   --bootstrap host:port,…  DHT bootstrap nodes instead of the public ones (scripts/nat-lab.mjs's own DHT)
+//   --for s      stop after this many seconds, as Ctrl-C would
+//   --out dir    where the invite and the summary go (default results/)
 //
 // Isolation, as scripts/scale.mjs: a temp home made for the run (never ~/.nattermatic), a port of its
 // own (never 7777 or the end-to-end tests' 17771–17950), NATTERMATIC_* from the environment dropped,
@@ -40,6 +44,8 @@ const opt = (/** @type {string} */ k, /** @type {string} */ d) => { const i = re
 const flag = (/** @type {string} */ k) => rest.includes(`--${k}`)
 const every = Number(opt('every', '10')) * 1000
 const port = Number(opt('port-base', '21000'))
+const list = (/** @type {string} */ k) => opt(k, '').split(',').filter(Boolean)
+const OUT = path.resolve(opt('out', path.join(REPO, 'results')))
 if (!(port >= 1024 && port < 65536) || port === 7777 || (port >= 17771 && port <= 17950)) throw new Error(`--port-base ${port}: not 7777, not 17771–17950`)
 
 // ---- the network: made by the host, carried to the other machine in the invite file ----
@@ -49,12 +55,12 @@ if (mode === 'host') {
   const net = Roster.genesis(a, HOSTS.host)
   net.add(a, HOSTS.join, b.cert)
   invite = { net: net.net, records: net.records, a: { key: a.key, cert: a.cert }, b: { key: b.key, cert: b.cert } }
-  const file = path.join(REPO, 'results', 'dht-pair-invite.json')
+  const file = path.join(OUT, 'dht-pair-invite.json')
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, JSON.stringify({ ...invite, a: undefined }), { mode: 0o600 })
   log(`wrote ${file}: copy it to the other machine and run: node scripts/dht-pair.mjs join dht-pair-invite.json`)
 } else {
-  const file = rest.find(x => !x.startsWith('--') && x.endsWith('.json'))
+  const file = rest.find((x, i) => !x.startsWith('--') && x.endsWith('.json') && !rest[i - 1]?.startsWith('--'))
   if (!file) throw new Error('join needs the invite file')
   invite = JSON.parse(fs.readFileSync(file, 'utf8'))
 }
@@ -65,6 +71,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nattermatic-pair-'))
 fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({
   host: self, port, discovery: false, routes: {}, peers: [], autoAliases: false, dht: true,
   ...(flag('dht-only') ? { dhtAddrs: ['127.0.0.1:1'] } : {}), ...(flag('relay') ? { dhtRelayServe: true } : {}),
+  ...(list('relays').length ? { dhtRelays: list('relays') } : {}), ...(list('bootstrap').length ? { dhtBootstrap: list('bootstrap') } : {}),
 }))
 fs.writeFileSync(path.join(root, 'node.key'), id.key, { mode: 0o600 })
 fs.writeFileSync(path.join(root, 'node.crt'), id.cert)
@@ -81,6 +88,7 @@ async function stop() {
   try { proc.kill('SIGTERM') } catch {}
   await Promise.race([new Promise(r => proc.once('exit', r)), sleep(4000)])
   try { proc.kill('SIGKILL') } catch {}
+  try { fs.copyFileSync(path.join(root, 'node.log'), path.join(OUT, `dht-pair-${mode}-node.log`)) } catch {}
   fs.rmSync(root, { recursive: true, force: true })
 }
 process.on('exit', () => { try { proc.kill('SIGKILL') } catch {} })
@@ -123,7 +131,7 @@ async function dhtNow() {
   const o = st?.stats?.out || {}
   return {
     via: st?.dht?.via?.includes(other) ? 'dht' : st?.peers?.some((/** @type {any} */ p) => p.host === other && p.addr) ? 'tcp' : '?',
-    punches: st?.dht?.punches, relaying: st?.dht?.relaying, relay: st?.dht?.relay ? { ...st.dht.relay, key: undefined } : null,
+    nat: st?.dht?.nat, punches: st?.dht?.punches, relaying: st?.dht?.relaying, relay: st?.dht?.relay ? { ...st.dht.relay, key: undefined } : null,
     dialed: o['dht/dialed']?.requests ?? 0, dialedWithRelay: o['dht/dialedWithRelay']?.requests ?? 0, dialFailed: o['dht/dialFailed']?.requests ?? 0,
     dialMeanMs: o['dht/dialed']?.requests ? Math.round(o['dht/dialed'].bytes_out / o['dht/dialed'].requests) : null,
   }
@@ -140,16 +148,20 @@ function summary(/** @type {any} */ d) {
   }
 }
 
-process.on('SIGINT', async () => {
+async function finish() {
+  if (stopping) return
   ac.abort()
   const s = summary(await dhtNow())
-  const file = path.join(REPO, 'results', `dht-pair-${mode}.json`)
+  const file = path.join(OUT, `dht-pair-${mode}.json`)
   fs.writeFileSync(file, JSON.stringify({ ...s, pingLog: pings }, null, 1) + '\n')
   console.log(JSON.stringify(s, null, 1))
   log(`wrote ${file}`)
   await stop()
   process.exit(0)
-})
+}
+process.on('SIGINT', finish)
+process.on('SIGTERM', finish)
+if (Number(opt('for', '0')) > 0) setTimeout(finish, Number(opt('for', '0')) * 1000)
 
 while (!stopping) {
   const d = await dhtNow()

@@ -127,7 +127,8 @@ is stored under), and a member that no address reaches is dialled there:
 - **Limits.** 64 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
   and meets the gate, as at the TCP port.
 
-Measuring across real routers needs two machines: `scripts/dht-pair.mjs` runs a throwaway two-machine
+`scripts/nat-lab.mjs` measures this behind NAT routers in Docker (cone and symmetric, and a machine
+changing networks): see docs/scale.md, *Behind NATs*. Measuring across real routers needs two machines: `scripts/dht-pair.mjs` runs a throwaway two-machine
 network (never your own) and pings across it, reporting round trips, TCP or DHT, hole punches by kind,
 direct and relayed dials, and the longest gap without an answer (switch networks to measure
 reconnecting).

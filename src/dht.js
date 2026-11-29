@@ -470,8 +470,8 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
 
   return {
     dial,
-    /** HyperDHT's own counters: hole punches by kind, relay attempts and successes */
-    dhtStats: () => ({ punches: { ...dht.stats.punches }, relaying: { ...dht.stats.relaying }, relay: ownRelay ? { key: ownRelay.publicKey, ...ownRelay.relay.stats.pairings } : null }),
+    /** HyperDHT's own counters: how it sees its NAT (randomized: a new port per destination), hole punches by kind, relay attempts and successes */
+    dhtStats: () => ({ nat: { host: dht.host, port: dht.port, firewalled: dht.firewalled, randomized: dht.randomized }, punches: { ...dht.stats.punches }, relaying: { ...dht.stats.relaying }, relay: ownRelay ? { key: ownRelay.publicKey, ...ownRelay.relay.stats.pairings } : null }),
     announce: announceNow,
     lookup: lookupNow,
     lookupSoon,

@@ -233,13 +233,51 @@ reached directly; `consistent`/`random`: the NATs' kind), and relay attempts.
 | member records a removed machine finds | 0 | 0 | 0 |
 
 - On one machine every dial is direct: there's no NAT between processes on loopback, so these runs
-  check the plumbing, not hole punching. `scripts/dht-pair.mjs` measures that across two routers.
+  check the plumbing, not hole punching. `scripts/nat-lab.mjs` measures that behind NATs in Docker
+  (below), and `scripts/dht-pair.mjs` across two real routers.
 - The first version passed the relay on every dial, as HyperDHT allows (it punches meanwhile and
   switches to direct): a relay session per connection, about 15 a minute per node. Relays are now
   used only after a direct dial fails.
 - After a removal a member's message didn't arrive: every machine moves to a new key at once, and the
   sender's next lookup waited out the backoff. A removal now looks up again after 3 and 15 s, and a
   dial to a key that's gone asks for one within 5 s.
+
+## Behind NATs (scripts/nat-lab.mjs)
+
+`scripts/nat-lab.mjs` puts two machines behind routers of their own in Docker, with a pretend internet
+between them that has nothing on it but a HyperDHT testnet and a blind relay (no route to the real
+internet), and runs `scripts/dht-pair.mjs` on each: a ping every 2 s, both ways. A *cone* router is
+Linux MASQUERADE (one public port per inside port, answers only from where it sent: most home
+routers); a *symmetric* one adds `--random-fully` (a new public port per destination: some carrier
+and corporate NATs). Neither router lets anything new in from outside. `--switch` moves machine b
+behind a third router halfway through (a laptop changing Wi-Fi).
+
+Measured 2026-11-29 (Docker Desktop on one Mac; 45 s runs, 80 s with the switch):
+
+| routers (a–b) | answered | round trip p50 | dials: direct / relayed / failed | how | after b moves |
+|---|---|---|---|---|---|
+| cone–cone | 23/23, 22/23 | 44–48 ms | 88 / 0 / 1 | direct, mean dial 4 ms | longest gap 4.7 s, nothing lost |
+| cone–symmetric | 23/23, 22/23 | 51–55 ms | 0 / 88 / 1 | relayed | |
+| symmetric–symmetric | 22/22, 21/21 | 49–54 ms | 0 / 85 / 0 | relayed | longest gap 4.1 s, nothing lost |
+
+The one unanswered ping per run is the last, and the failed dial too: sent after the other machine
+had stopped. The first answer comes 7–8 s after a machine starts (b starts a few seconds after a).
+
+- Between two cone routers a hole is punched every time; with a symmetric router on either side,
+  every exchange goes through the relay. HyperDHT can sometimes punch through one symmetric NAT by
+  guessing ports, but that takes longer than the 10 s a direct dial is given, and the relay answers
+  meanwhile.
+- A new HyperDHT connection is made for every request (about 90 dials for 45 pings each way). Each is
+  quick here, but on the public DHT a dial took 0.45 s (above), and each relayed one is a relay session.
+  Keeping connections open between requests is the next step.
+- Moving networks costs about one ping: since every request dials afresh, the next one finds the
+  machine where it now is.
+- The first lab runs had every dial relayed, and raw HyperDHT couldn't punch either: the routers
+  accepted unsolicited packets to themselves, which left a conntrack entry for the very flow a punch
+  then opened from inside, so the NAT moved that flow to another port. Real routers drop such
+  packets, and the lab's now do.
+- A lab is not the world: real routers differ (port allocation, timeouts, hairpinning, carrier-grade
+  NAT in front of a home one), so a run across real routers is still worth doing.
 
 ## Traffic counters
 

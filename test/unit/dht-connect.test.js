@@ -93,6 +93,7 @@ test('a member no address reaches is reached through the DHT, and tried that way
     assert.ok(Date.now() - t < 10_000)
     const st = dhtA.dhtStats()
     assert.ok(st.punches && st.relaying, 'HyperDHT\'s counters are shown')
+    assert.equal(typeof st.nat.firewalled, 'boolean', 'and how HyperDHT sees its NAT')
   } finally {
     await dhtA?.stop(); await dhtB?.stop()
     await tn.destroy()
