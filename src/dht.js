@@ -13,9 +13,10 @@
 //     isn't signed by a current member, is dropped.
 //   - An address in a record goes to the same probe as a LAN beacon's: it is used for the member only
 //     once the machine there proves it holds the member's key.
-// Only the newest discovery key is used, never the ones still in their 14-day grace: a removed machine
-// holds those, and on a DHT it could otherwise find every member's address anywhere in the world. A
-// machine that missed a removal finds the others the ways it does today (LAN, names, gossip).
+// A machine announces only under the newest discovery key, never one still in its 14-day grace: a
+// removed machine holds those, and on a DHT it could otherwise find every member's address anywhere in
+// the world. It looks up under those older keys too, though, so a member that missed a removal (still
+// announcing under the key it has) is found, and given the new roster when it's greeted.
 //
 // Stage 1b: each machine also accepts HyperDHT connections under its key for the hour, and a member
 // that can't be reached over TCP (behind another router) is dialled through the DHT instead: HyperDHT
@@ -51,6 +52,7 @@ const DIAL_MS = 10_000                 // a hole punch takes a few round trips
 const RELAY_DIAL_MS = 12_000           // ...and pairing through a relay a few more
 const NEEDS_RELAY_MS = 10 * 60_000     // a machine no hole could be punched to is dialled through the relay straight away for this long
 const URGENT_GAP = 5_000               // a lookup asked for because a known key stopped answering (a removal moved everyone)
+const LOOKUP_OLD_DKS = 3               // older discovery keys (in grace) looked up, never announced under: for members that missed a removal
 const RELAY_KEY = /^[0-9a-f]{64}$/
 
 /** @param {number} t */
@@ -331,14 +333,21 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   /** @type {ReturnType<typeof setTimeout> | null} */
   let soon = null
 
-  /** Look up every epoch near now under the newest key; returns how many member records were found. */
+  /**
+   * Look up every epoch near now; returns how many member records were found. Under the newest key, and
+   * also under the older ones still in their grace (at most LOOKUP_OLD_DKS): nothing of ours is ever
+   * published under those, but a member that missed a removal still announces under one, and this is how
+   * it's found and brought up to date. (What the removed machine announces there names no member and is
+   * refused.)
+   */
   async function lookup() {
-    const dk = roster.dk
-    if (!dk || closed) return 0
+    const newest = roster.dk
+    if (!newest || closed) return 0
     lastLookup = now()
     foundNow = []
     let found = 0
-    for (const epoch of epochsAt(now())) {
+    const dks = [newest, ...roster.gateDks(now()).filter(k => k !== newest).reverse().slice(0, LOOKUP_OLD_DKS)]
+    for (const dk of dks) for (const epoch of epochsAt(now())) {
       const topic = topicFor(dk, epoch)
       const mine = keyPairFor(epoch, dk).publicKey.toString('hex')
       /** @type {Set<string>} */

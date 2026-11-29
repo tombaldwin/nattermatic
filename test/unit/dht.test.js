@@ -14,7 +14,7 @@ import { epochOf, epochsAt, topicFor, keySeed, recordAddr, sealRecord, openRecor
 import { sleep } from '../../src/config.js'
 import { signDhtRecord, verifyDhtRecord } from '../../src/crypto.js'
 
-const NET_A = newIdentity(), B = newIdentity(), C = newIdentity(), STRANGER = newIdentity()
+const NET_A = newIdentity(), B = newIdentity(), C = newIdentity(), D = newIdentity(), STRANGER = newIdentity()
 /** A network of a (founder), b and c. */
 function network() {
   const roster = Roster.genesis(NET_A, 'a.test')
@@ -137,25 +137,26 @@ async function until(f, what, ms = 20_000) {
   while (!f()) { if (Date.now() > end) throw new Error(`timed out: ${what}`); await sleep(100) }
 }
 
-test('on a local testnet: members find each other\'s addresses; after a removal the removed machine finds nothing', { timeout: 90_000 }, async () => {
+test('on a local testnet: members find each other\'s addresses; after a removal the removed machine finds no member that heard of it, and a member that missed it is still found', { timeout: 90_000 }, async () => {
   const tn = await createTestnet(5)
   const bootstrap = tn.bootstrap.map((/** @type {{ host: string, port: number }} */ b) => `${b.host}:${b.port}`)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-dht-'))
   // each machine has its own copy of the roster, as it would
   const ra = network()
-  const rb = new Roster({ net: ra.net, records: ra.records }), rc = new Roster({ net: ra.net, records: ra.records })
+  ra.add(NET_A, 'd.test', D.cert)
+  const rb = new Roster({ net: ra.net, records: ra.records }), rc = new Roster({ net: ra.net, records: ra.records }), rd = new Roster({ net: ra.net, records: ra.records })
   /** @type {Record<string, { fp: string, host: string, addrs: string[] }[]>} */
-  const seen = { a: [], b: [], c: [] }
+  const seen = { a: [], b: [], c: [], d: [] }
   /** @type {any[]} */
   const nodes = []
   try {
-    for (const [k, id, r, addr] of /** @type {const} */ ([['a', NET_A, ra, '127.0.0.1:21001'], ['b', B, rb, '127.0.0.1:21002'], ['c', C, rc, '127.0.0.1:21003']])) {
+    for (const [k, id, r, addr] of /** @type {const} */ ([['a', NET_A, ra, '127.0.0.1:21001'], ['b', B, rb, '127.0.0.1:21002'], ['c', C, rc, '127.0.0.1:21003'], ['d', D, rd, '127.0.0.1:21004']])) {
       fs.mkdirSync(path.join(root, k))
       const d = await startDht({ cfg: cfgOf(path.join(root, k), r, id, bootstrap, [addr]), roster: r, log: () => {}, onPeer: p => seen[k].push(p) })
       assert.ok(d)
       nodes.push(d)
     }
-    const [a, b, c] = [...nodes]
+    const [a, b, c, d] = [...nodes]
     await until(() => nodes.every(d => d.announced()), 'all announced')
     assert.ok(fs.statSync(path.join(root, 'a', 'dht.seed')).mode & 0o600 && !(fs.statSync(path.join(root, 'a', 'dht.seed')).mode & 0o077), 'the seed is private')
     for (const d of nodes) await d.lookup()
@@ -168,15 +169,15 @@ test('on a local testnet: members find each other\'s addresses; after a removal 
     const g0 = a.lookupGap()
     await a.lookup(); await a.lookup()
     assert.ok(a.lookupGap() > g0, 'backed off')
-    await c.stop(); nodes.splice(2, 1)
+    await c.stop(); nodes.splice(nodes.indexOf(c), 1)
     // c unannounced as it stopped: a's next lookup finds less, a change
     await a.lookup()
     assert.equal(a.lookupGap(), 60_000)
     nodes.push(await startDht({ cfg: cfgOf(path.join(root, 'c'), rc, C, bootstrap, ['127.0.0.1:21003']), roster: rc, log: () => {}, onPeer: p => seen.c.push(p) }))
-    const c2 = nodes[2]
+    const c2 = nodes[nodes.length - 1]
     await until(() => !!c2.announced(), 'c back')
 
-    // a removes b; c hears of it. Both re-announce under the new key (and retire the old record)
+    // a removes b; c hears of it, d (asleep, say) doesn't. Both re-announce under the new key (and retire the old record)
     const rec = ra.remove(NET_A, B.fp)
     rc.merge([rec])
     const oldEpochPub = a.announced().pub
@@ -185,12 +186,20 @@ test('on a local testnet: members find each other\'s addresses; after a removal 
     // b, still on the old key (it isn't told), looks: nothing of a's or c's that it can use
     seen.b.length = 0
     await b.lookup()
-    assert.deepEqual(seen.b.filter(p => p.host !== 'b.test'), [], 'the removed machine finds no member')
+    assert.deepEqual(seen.b.filter(p => p.host !== 'b.test' && p.host !== 'd.test'), [], 'the removed machine finds no member that heard of the removal')
+    // (d hasn't, and still announces under the old key: until a member reaches it, the removed machine
+    // can find it, as it could hear its LAN beacons)
     // a and c still find each other, and a no longer takes b's record
     seen.a.length = 0; seen.c.length = 0
     await a.lookup(); await c2.lookup()
     assert.ok(seen.a.some(p => p.host === 'c.test') && seen.c.some(p => p.host === 'a.test'))
     assert.ok(!seen.a.some(p => p.host === 'b.test'))
+    // d, which missed the removal, still announces under the old key: a finds it there (to greet it and
+    // bring it up to date), though nothing of a's is published under that key
+    assert.ok(seen.a.some(p => p.host === 'd.test'), 'a member that missed the removal is found under the old key')
+    seen.d.length = 0
+    await d.lookup()
+    assert.ok(!seen.d.some(p => p.host === 'a.test' || p.host === 'c.test'), 'nothing of a\'s or c\'s under the old key')
   } finally {
     for (const d of nodes) await d.stop()
     await tn.destroy()

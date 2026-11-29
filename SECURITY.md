@@ -100,7 +100,8 @@ the same membership from the same records.
   for those 14 days, which tells it more.
 - **DHT discovery (off unless `dht` is set; being tested).** A machine can publish where it can be
   reached on HyperDHT. Its record is encrypted under the newest discovery key only (never one in its
-  grace period, which a removed machine may hold), filed under a topic and a DHT key that both change
+  grace period, which a removed machine may hold; members look up under those too, to find a member
+  that missed a removal, but publish nothing there), filed under a topic and a DHT key that both change
   every hour, and signed by its machine key. A node takes a record only from a current member, and
   uses an address in it only once the machine there proves its key, like any other address. Records
   carry IP addresses, never names. A machine also takes connections through the DHT, under that

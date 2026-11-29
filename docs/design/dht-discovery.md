@@ -20,10 +20,17 @@ always was.
   Ed25519 key for a topic is `keyPair(HMAC(seed, "nattermatic-dht-key-1" ‖ topic))`. A new topic means
   a new key, so a machine's records can't be linked across hours by key either. (DHT nodes near the
   topic still see the announcer's IP address.)
-- **Only the newest discovery key, never the ones in their 14-day grace.** A removed machine holds
-  those, and on a DHT it could otherwise find every member's address anywhere in the world for 14
-  days. A machine that missed a removal finds the others the ways it does today (LAN beacons,
-  configured names, gossip, anyone who reaches it), or takes a new invite. *Not yet confirmed by Tom.*
+- **Announce under the newest discovery key only; look up under the older ones too.** A removed
+  machine holds the keys still in their 14-day grace, and on a DHT it could otherwise find every
+  member's address anywhere in the world for those 14 days, so nothing is ever published under them.
+  But a member that missed a removal (asleep through it, then opened somewhere else) still announces
+  under the key it has. So lookups also cover the older keys still in grace (up to three): the
+  others find it there, greet it, and it takes the new roster and key with the greeting. What the
+  removed machine announces under an old topic names no current member and is refused. The cost: a
+  lookup under an old topic shows the looker's IP address to the DHT nodes nearest that topic, which
+  the removed machine can work out (though it can't easily place a node there: HyperDHT node IDs come
+  from their IP address and port). Until it's found, a member that missed a removal can still be found
+  by the removed machine, as it can be through a LAN beacon today; being found sooner shortens that.
 
 ## The record
 
@@ -55,7 +62,7 @@ beacon's).
   the discovery key or the published addresses change, and at once on a removal or compaction. When the
   topic changes, the old announcement is withdrawn and the old record overwritten with a byte, so after
   a removal nothing is left under a topic the removed machine can work out.
-- **Look up**: at start (again after 5 and 20 s while members are missing: machines started together
+- **Look up** (under the newest key and up to three older ones still in grace): at start (again after 5 and 20 s while members are missing: machines started together
   announce at about the same time), every 10 minutes, and when a hello finds a member unreachable: no
   more than once a minute, backing off to every 10 minutes while lookups find nothing new.
 - **Stop**: a clean shutdown withdraws the announcement (waiting up to 2 s for it).
