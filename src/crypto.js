@@ -29,9 +29,41 @@ export const signEnvelope = (key, m) => sign(key, envPayload(m))
 /** @param {crypto.KeyLike} pub @param {import('./types.js').Envelope} m */
 export const verifyEnvelope = (pub, m) => verify(pub, envPayload(m), m.sig)
 
-/** @param {Omit<import('./types.js').RosterRecord, 'sig'>} r */
-const recPayload = r => JSON.stringify(['agentlink-roster-1', r.type, r.host ?? '', r.fp, r.cert ?? '', r.at, r.by, r.dk ?? '',
-  ...(r.type === 'remove' ? [(r.seen ?? []).join(',')] : r.type === 'snapshot' ? [JSON.stringify(r.list), JSON.stringify(r.keys)] : [])])
+/**
+ * What a record's signature covers. A record in link form (what a linked network is sent: see
+ * linkForm) carries hashes of its discovery keys in place of the keys, and is signed apart, under its
+ * own label, so a link-form signature can never pass for a member record's or the other way round.
+ * @param {Omit<import('./types.js').RosterRecord, 'sig'>} r
+ */
+const recPayload = r => r.dkh !== undefined || r.khs !== undefined
+  ? JSON.stringify(['nattermatic-roster-link-1', r.type, r.host ?? '', r.fp, r.cert ?? '', r.at, r.by, r.dkh ?? '',
+    ...(r.type === 'remove' ? [(r.seen ?? []).join(',')] : r.type === 'snapshot' ? [JSON.stringify(r.list), JSON.stringify(r.khs)] : [])])
+  : JSON.stringify(['agentlink-roster-1', r.type, r.host ?? '', r.fp, r.cert ?? '', r.at, r.by, r.dk ?? '',
+    ...(r.type === 'remove' ? [(r.seen ?? []).join(',')] : r.type === 'snapshot' ? [JSON.stringify(r.list), JSON.stringify(r.keys)] : [])])
+/**
+ * A discovery key's hash, as a linked network sees it: enough to tell which key a share of a link's
+ * key is from (links.js), and nothing that opens anything here (gate tags, beacons and DHT topics are
+ * all keyed by the discovery key itself).
+ * @param {string} dk
+ */
+export const dkHash = dk => crypto.createHmac('sha256', Buffer.from(dk, 'base64')).update('nattermatic-link-view-1').digest('base64')
+/** Does this record carry a discovery key (and so need a link-form signature to be shown to a link)? @param {Omit<import('./types.js').RosterRecord, 'sig'>} r */
+export const carriesKey = r => r.dk !== undefined || r.keys !== undefined
+/**
+ * A record as a linked network is sent it: its discovery keys hashed, under the link-form signature
+ * (lsig); a record with no key goes as it is, its own signature checking out as at home.
+ * @param {import('./types.js').RosterRecord} r @returns {import('./types.js').RosterRecord | null} null: it needs an lsig and has none
+ */
+export function linkForm(r) {
+  const { dk, keys, lsig, sig, ...rest } = r
+  if (!carriesKey(r)) return { ...rest, sig }
+  if (!lsig) return null
+  return { ...rest, ...(dk !== undefined ? { dkh: dkHash(dk) } : {}), ...(keys !== undefined ? { khs: keys.map(([k, at]) => /** @type {[string, number]} */ ([dkHash(k), at])) } : {}), sig: lsig }
+}
+/** The link-form signature of a record we sign. @param {string} key @param {Omit<import('./types.js').RosterRecord, 'sig'>} r */
+export const signLinkForm = (key, r) => sign(key, recPayload(/** @type {any} */ (linkForm({ ...r, sig: '', lsig: 'x' }))))
+/** @param {crypto.KeyLike} pub @param {import('./types.js').RosterRecord} r */
+export const verifyLinkForm = (pub, r) => { const l = linkForm({ ...r, lsig: 'x' }); return !!l && verify(pub, recPayload(l), r.lsig) }
 /**
  * A short id for a roster record (what a remove record lists in `seen`): of its content, not its
  * signature. A signature can be re-encoded by anyone and still verify, so it can't say which record

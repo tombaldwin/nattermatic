@@ -111,7 +111,8 @@ is stored under), and a member that no address reaches is dialled there:
   nothing by itself. It has no remote address, so nothing that checks for a loopback client (the local
   API) can take it for one.
 - **When.** `call` (src/peers.js) tries TCP first and the DHT if that fails, or the DHT first for a
-  member it last reached that way; an address that answers again (a beacon at home) puts TCP first.
+  member it last reached that way; an address that answers again (a beacon at home, even at the
+  address it had before) puts TCP first.
   `learnPublished` greets a member through the DHT when none of its published addresses answers.
 - **Relays.** If no hole can be punched (both ends behind NATs that change ports per destination,
   about a third of cases elsewhere), the dial is tried again through a blind relay, and that machine is
@@ -121,9 +122,11 @@ is stored under), and a member that no address reaches is dialled there:
   IPv6) runs one under a key from its seed, and puts that key in its record, signed. A blind relay pairs
   two UDP streams it can't read: it sees addresses, timing and sizes.
 - **Keys move.** At a new hour a machine listens on the new key, and the last hour's keeps taking
-  connections for 15 minutes (members look up every 10). After a removal the old key stops at once (the
-  removed machine may know it) and members look up again after 3 and 15 s; a dial to a key that's gone
-  asks for a lookup within 5 s, whatever the backoff.
+  connections for 15 minutes (members look up every 10). After a removal the old keys stop at once,
+  this hour's and the last's (the removed machine may know them), and members look up again after 3
+  and 15 s; a dial to a member's key that's gone asks for a lookup within 5 s, whatever the backoff (a
+  team link's or a pairing code's doesn't). An announce that fails is tried again under the same key,
+  on the server already listening.
 - **Kept open.** A connection through the DHT is kept once its answer is read, and the next request to
   that machine goes on it, for up to 45 s idle (the server keeps it 60 s): the TLS session and both
   proofs stand, and the server still checks on each request that the client is a member, as the client
@@ -131,7 +134,14 @@ is stored under), and a member that no address reaches is dialled there:
   silent for 1.5 s, is replaced by a new one and the request sent again (requests between members are
   safe to repeat: a message carries its id).
 - **Limits.** 256 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
-  and meets the gate, as at the TCP port.
+  and meets the gate, as at the TCP port. Node's own request timeouts don't apply to connections it's
+  handed, so dht.js closes one that carries nothing either way for 75 s; a TLS handshake must finish in
+  10 s; and past 240, the oldest connection that hasn't passed a gate is closed for the next. All are
+  closed when the node stops.
+- **Certificates.** Each connection through the DHT is shown a new throwaway TLS certificate (one a
+  second at most), as at the port: who a machine is, it proves inside, with its machine key. One kept
+  for the node's life would let anyone who dials it under two keys (this hour's and the next, or a
+  team link's) tell it's the same machine.
 
 `scripts/nat-lab.mjs` measures this behind NAT routers in Docker (cone and symmetric, and a machine
 changing networks): see docs/scale.md, *Behind NATs*. Measuring across real routers needs two machines: `scripts/dht-pair.mjs` runs a throwaway two-machine

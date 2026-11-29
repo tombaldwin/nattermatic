@@ -19,7 +19,7 @@
 // of that with one record: see replay.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, sha256 } from './crypto.js'
+import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, sha256, carriesKey, linkForm, signLinkForm, verifyLinkForm } from './crypto.js'
 import { fingerprint, certDer } from './cert.js'
 import { normHost, machineName, writeAtomic } from './config.js'
 
@@ -85,30 +85,39 @@ export function recordBudget({ cap = RECORD_BUDGET, perMs = 60_000, now = Date.n
 
 const ASCII_KEY = /^[\w+/=-]+$/        // fingerprints and signatures: base64, in either alphabet
 
-/** @param {any} r @returns {r is RosterRecord} */
-function wellFormed(r) {
+const KEY44 = (/** @type {unknown} */ k) => typeof k === 'string' && k.length === 44 && Buffer.from(k, 'base64').length === 32
+
+/**
+ * @param {any} r @param {boolean} [link] a linked network's records, in link form (see linkForm in
+ * crypto.js): key hashes in place of keys, and never a key; a member's never carry a hash
+ * @returns {r is RosterRecord}
+ */
+function wellFormed(r, link = false) {
   if (!r || typeof r !== 'object') return false
+  if (link ? r.dk !== undefined || r.keys !== undefined || r.lsig !== undefined || (r.dkh !== undefined && !KEY44(r.dkh))
+    : r.dkh !== undefined || r.khs !== undefined || (r.lsig !== undefined && (typeof r.lsig !== 'string' || !ASCII_KEY.test(r.lsig) || r.lsig.length > 200))) return false
   if (r.type !== 'add' && r.type !== 'remove' && r.type !== 'snapshot') return false
   if (typeof r.fp !== 'string' || !ASCII_KEY.test(r.fp) || r.fp.length > 64 || typeof r.by !== 'string' || !ASCII_KEY.test(r.by) || r.by.length > 64) return false
   if (typeof r.sig !== 'string' || !ASCII_KEY.test(r.sig) || r.sig.length > 200 || !Number.isSafeInteger(r.at) || r.at < 0) return false
   if (r.dk !== undefined && (typeof r.dk !== 'string' || r.dk.length !== 44 || Buffer.from(r.dk, 'base64').length !== 32)) return false
   if (r.type !== 'add' && (r.host !== undefined || r.cert !== undefined)) return false
-  if (r.type === 'snapshot' ? !snapshotShape(r) : r.list !== undefined || r.keys !== undefined) return false
+  if (r.type === 'snapshot' ? !snapshotShape(r, link) : r.list !== undefined || r.keys !== undefined || r.khs !== undefined) return false
   if (r.seen !== undefined && (r.type !== 'remove' || !Array.isArray(r.seen) || r.seen.length > MAX_SEEN || !r.seen.every((/** @type {unknown} */ x) => typeof x === 'string' && /^[\w-]{22}$/.test(x)))) return false
   // strict base64: the decoder skips anything else, so a good certificate could carry padding
   if (r.type === 'add' && (typeof r.host !== 'string' || r.host.length > 253 || typeof r.cert !== 'string' || r.cert.length > 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(r.cert))) return false
   return true
 }
 
-/** @param {RosterRecord} r */
-function snapshotShape(r) {
+/** @param {RosterRecord} r @param {boolean} link */
+function snapshotShape(r, link) {
   const key = (/** @type {unknown} */ s) => typeof s === 'string' && s.length <= 64 && ASCII_KEY.test(s)
-  return r.fp === r.by && r.dk === undefined && r.seen === undefined &&
+  const keys = link ? r.khs : r.keys
+  return r.fp === r.by && r.dk === undefined && r.dkh === undefined && r.seen === undefined &&
     Array.isArray(r.list) && r.list.length > 0 && r.list.length <= MAX_SEEN &&
     r.list.every(m => Array.isArray(m) && m.length === 5 && typeof m[0] === 'string' && m[0].length <= 253 && key(m[1]) &&
       typeof m[2] === 'string' && m[2].length <= 1024 && /^[A-Za-z0-9+/]+={0,2}$/.test(m[2]) && Number.isSafeInteger(m[3]) && m[3] >= 0 && key(m[4])) &&
-    Array.isArray(r.keys) && r.keys.length > 0 && r.keys.length <= MAX_KEYS &&
-    r.keys.every(k => Array.isArray(k) && k.length === 2 && typeof k[0] === 'string' && k[0].length === 44 && Buffer.from(k[0], 'base64').length === 32 && Number.isSafeInteger(k[1]) && k[1] >= 0)
+    Array.isArray(keys) && keys.length > 0 && keys.length <= MAX_KEYS &&
+    keys.every(k => Array.isArray(k) && k.length === 2 && KEY44(k[0]) && Number.isSafeInteger(k[1]) && k[1] >= 0)
 }
 
 /** What a snapshot says about each member, in the shape of the add that made it. @param {RosterRecord} r */
@@ -116,11 +125,13 @@ const snapshotAdds = r => (r.list ?? []).map(([host, fp, cert, at, by]) => /** @
 
 export class Roster {
   /**
-   * @param {{ net: string, records: RosterRecord[] }} data
+   * @param {{ net: string, records: RosterRecord[], link?: boolean }} data link: a linked network's
+   *   member list, in link form (links.js): its keys are the hashes of that network's discovery keys
    * @param {string | null} [file] where save() writes
    */
   constructor(data, file = null) {
     this.net = data.net
+    this.link = !!data.link
     this.file = file
     /** @type {RosterRecord[]} */
     this.records = []
@@ -152,6 +163,16 @@ export class Roster {
     this.snapshot = null
     /** @type {Map<string, { host: string, pem: string, publicKey: crypto.KeyObject } | null>} parsed add records (see recKey) */
     this.parsed = new Map()
+    /** @type {Set<string>} ids of the records that carry a link-form signature (lsig) */
+    this.lsigs = new Set()
+    /** @type {Set<string> | null} */
+    this.digestLsigs = null
+    /** @type {Set<string> | null} what the cached link view is of */
+    this.viewOf = null
+    /** @type {Set<string> | null} */
+    this.viewLsigs = null
+    /** @type {{ records: RosterRecord[], missing: string[], digest: string } | null} */
+    this.viewIs = null
     this.merge(data.records, { trustClock: true })
   }
 
@@ -180,7 +201,13 @@ export class Roster {
    * same digest, so a hello can carry it instead of the roster (see helloTo in peers.js).
    */
   digest() {
-    if (this.digestOf !== this.ids) { this.digestOf = this.ids; this.digestIs = sha256([...this.ids].sort().join(',')).slice(0, 22) }
+    if (this.digestOf !== this.ids || this.digestLsigs !== this.lsigs) {
+      this.digestOf = this.ids; this.digestLsigs = this.lsigs
+      // which records carry a link-form signature counts too, so one added to a record we hold
+      // (resign) spreads; with none, it's the digest 0.4.x nodes work out
+      const signed = this.records.filter(r => r.lsig).map(recId).sort()
+      this.digestIs = sha256([...this.ids].sort().join(',') + (signed.length ? `|${signed.join(',')}` : '')).slice(0, 22)
+    }
     return /** @type {string} */ (this.digestIs)
   }
 
@@ -219,7 +246,7 @@ export class Roster {
    * @param {unknown} list @returns {RosterRecord[]}
    */
   unseen(list) {
-    const out = (Array.isArray(list) ? list : []).filter(r => wellFormed(r) && !this.ids.has(recId(r)) && !this.forged.has(recKey(r)))
+    const out = (Array.isArray(list) ? list : []).filter(r => wellFormed(r, this.link) && (!this.ids.has(recId(r)) || this.adds(r)) && !this.forged.has(recKey(r)))
     return out.sort((a, b) => Number(b.type === 'snapshot') - Number(a.type === 'snapshot') || a.at - b.at)
   }
 
@@ -269,15 +296,17 @@ export class Roster {
     const over = new Set()
     /** @type {ReturnType<Roster['addsBySigner']> | undefined} */
     let adds
+    let signedMore = false
     for (const r of Array.isArray(list) ? list : []) {
-      if (!wellFormed(r) || this.ids.has(recId(r)) || this.forged.has(recKey(r))) continue
+      if (!wellFormed(r, this.link) || this.forged.has(recKey(r))) continue
+      if (this.ids.has(recId(r))) { signedMore = this.takeLsig(r) || signedMore; continue }
       if (!trustClock && r.at > Date.now() + MAX_FUTURE_MS) continue
       // what a snapshot has already settled, sent by a machine that hasn't heard of it yet
       const held = this.snapshot
       if (held && r.type === 'add' && r.at <= held.at) continue
       if (held && r.type === 'snapshot' && (r.at < held.at || (r.at === held.at && recId(r) < recId(held)))) continue
       const o = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (r))
-      const clean = /** @type {RosterRecord} */ (/** @type {unknown} */ (Object.fromEntries(['type', 'host', 'fp', 'cert', 'at', 'by', 'dk', 'seen', 'list', 'keys', 'sig'].filter(k => o[k] !== undefined).map(k => [k, o[k]]))))
+      const clean = /** @type {RosterRecord} */ (/** @type {unknown} */ (Object.fromEntries(['type', 'host', 'fp', 'cert', 'at', 'by', 'dk', 'dkh', 'seen', 'list', 'keys', 'khs', 'sig', 'lsig'].filter(k => o[k] !== undefined).map(k => [k, o[k]]))))
       const size = Buffer.byteLength(JSON.stringify(clean))
       if (clean.type === 'snapshot') {
         // it's what makes room, so it always gets in, and only the founder's can
@@ -290,9 +319,65 @@ export class Roster {
       this.records.push(clean)
       added = true
     }
-    if (!added) return false
+    if (!added) return signedMore
     this.replay()
-    return this.ids.size !== before.size || [...this.ids].some(s => !before.has(s))
+    return signedMore || this.ids.size !== before.size || [...this.ids].some(s => !before.has(s))
+  }
+
+  /** Would `r`, a record we hold, bring a link-form signature ours lacks? @param {any} r */
+  adds(r) {
+    return !this.link && typeof r?.lsig === 'string' && carriesKey(r) && !this.records.find(x => recId(x) === recId(r))?.lsig
+  }
+
+  /**
+   * A link-form signature for a record we hold without one (its signer made it on an older version,
+   * then signed it again: see resign). Returns whether it was taken.
+   * @param {RosterRecord} r
+   */
+  takeLsig(r) {
+    if (!this.adds(r)) return false
+    const held = this.records.find(x => recId(x) === recId(r))
+    const signer = this.ranked.get(/** @type {RosterRecord} */ (held).by)
+    if (!held || !signer || !verifyLinkForm(signer.publicKey, { ...held, lsig: r.lsig })) return false
+    this.records = this.records.map(x => x === held ? { ...held, lsig: r.lsig } : x)
+    this.lsigs = new Set(this.records.filter(x => x.lsig).map(recId))
+    return true
+  }
+
+  /**
+   * Sign again, in link form, the records this machine signed that carry a discovery key and have no
+   * link-form signature (made before this version): a linked network can check those only so.
+   * Returns whether any was. @param {import('./types.js').Identity} me
+   */
+  resign(me) {
+    if (this.link) return false
+    let any = false
+    this.records = this.records.map(r => {
+      if (r.by !== me.fp || !carriesKey(r) || r.lsig) return r
+      any = true
+      return { ...r, lsig: signLinkForm(me.key, r) }
+    })
+    if (any) this.lsigs = new Set(this.records.filter(x => x.lsig).map(recId))
+    return any
+  }
+
+  /**
+   * Our member list as a linked network is sent it (link form: see linkForm in crypto.js), and the
+   * signers of records that can't be shown so yet (no link-form signature: made by a machine on an
+   * older version, which signs them again when it runs this one, or replaced by the founder's next
+   * snapshot). Fail closed: a list missing one of those could leave out a removal.
+   * @returns {{ records: RosterRecord[], missing: string[], digest: string }}
+   */
+  linkView() {
+    if (this.viewOf === this.ids && this.viewLsigs === this.lsigs && this.viewIs) return this.viewIs
+    /** @type {RosterRecord[]} */
+    const records = []
+    /** @type {Set<string>} */
+    const missing = new Set()
+    for (const r of this.records) { const l = linkForm(r); if (l) records.push(l); else missing.add(r.by) }
+    this.viewOf = this.ids; this.viewLsigs = this.lsigs
+    this.viewIs = { records, missing: [...missing], digest: sha256(records.map(recId).sort().join(',')).slice(0, 22) }
+    return this.viewIs
   }
 
   /**
@@ -489,23 +574,24 @@ export class Roster {
     })
 
     /** @type {string[]} */
-    const dks = (snapshot?.keys ?? []).map(k => k[0])
+    const dks = (snapshot?.keys ?? snapshot?.khs ?? []).map(k => k[0])
     /** @type {number[]} */
-    const dkAt = (snapshot?.keys ?? []).map(k => k[1])
+    const dkAt = (snapshot?.keys ?? snapshot?.khs ?? []).map(k => k[1])
     for (const r of kept) {
       const signer = members.get(r.by)
-      if (!r.dk || !signer) continue                               // never a key made by a removed machine
+      const dk = r.dk ?? r.dkh                                     // (a linked network's list: the key's hash)
+      if (!dk || !signer) continue                               // never a key made by a removed machine
       const target = ranked.get(r.fp)
       // the founder's first key, and the keys in removals that stand: no other record brings one in.
       // (This is the only check of which removals may bring in a key, whatever the checks above imply.)
       if (r.type === 'add' ? r.by === r.fp && r.fp === this.net : !!target && status(r.fp).removed && signer.rank < target.rank) {
-        dks.push(r.dk)
+        dks.push(dk)
         dkAt.push(Math.max(r.at, since))         // it replaced the snapshot's key no earlier than the snapshot
       }
     }
     this.parsed = new Map([...base, ...kept.filter(r => r.type === 'add')].map(r => [recKey(r), this.parsed.get(recKey(r)) ?? null]))
     if (this.verified.size > MAX_FORGED) this.verified = new Set(kept.map(recKey).filter(k => this.verified.has(k)))
-    Object.assign(this, { members, byHost, ranked, removed, dropped, dks, dkAt, snapshot, records: kept, ids: new Set(kept.map(recId)) })
+    Object.assign(this, { members, byHost, ranked, removed, dropped, dks, dkAt, snapshot, records: kept, ids: new Set(kept.map(recId)), lsigs: new Set(kept.filter(r => r.lsig).map(recId)) })
   }
 
   /** A timestamp later than every record we hold, so our records sort after what we've seen
@@ -542,7 +628,7 @@ export class Roster {
     }
     /** @type {Omit<RosterRecord, 'sig'>} */
     const r = { type: 'remove', fp, at: this.nextAt(), by: me.fp, dk: newDiscoveryKey(), seen: [...made.values()] }
-    const rec = { ...r, sig: signRecord(me.key, r) }
+    const rec = { ...r, sig: signRecord(me.key, r), lsig: signLinkForm(me.key, r) }
     this.merge([rec])
     if (!this.ids.has(recId(rec)) || this.members.has(fp)) throw new Error('its removal could not be recorded')
     return rec
@@ -566,7 +652,7 @@ export class Roster {
       list: [...this.members.values()].sort((a, b) => a.rank - b.rank).map(m => [m.host, m.fp, certDer(m.pem), m.at, m.by]),
       keys: [...keys, [newDiscoveryKey(), at]],
     }
-    const rec = { ...r, sig: signRecord(me.key, r) }
+    const rec = { ...r, sig: signRecord(me.key, r), lsig: signLinkForm(me.key, r) }
     this.merge([rec])
     if (this.snapshot === null || recId(this.snapshot) !== recId(rec)) throw new Error('the snapshot could not be recorded')
     return rec
@@ -576,6 +662,6 @@ export class Roster {
   static genesis(me, host, /** @type {string | null} */ file = null) {
     /** @type {Omit<RosterRecord, 'sig'>} */
     const r = { type: 'add', host, fp: me.fp, cert: certDer(me.cert), at: Date.now(), by: me.fp, dk: newDiscoveryKey() }
-    return new Roster({ net: me.fp, records: [{ ...r, sig: signRecord(me.key, r) }] }, file)
+    return new Roster({ net: me.fp, records: [{ ...r, sig: signRecord(me.key, r), lsig: signLinkForm(me.key, r) }] }, file)
   }
 }

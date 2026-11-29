@@ -60,6 +60,7 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     if (links?.has(auth)) {
       try { r = await links.lease(auth, body) } catch (e) {
         const st = /** @type {any} */ (e)?.status, code = /** @type {any} */ (e)?.code
+        if (st === 403 && code === 'link-not-allowed') throw httpErr(403, `${auth} is a team link's machine: a link can't list or break leases there, only claim, renew and release them`)
         if (st === 403 && code === 'link-not-granted') throw httpErr(403, `${auth} doesn't let this network ${body.op === 'claim' || body.op === 'check' ? 'claim' : 'renew'} ${body.resource}: its owner can allow it (natter grant <link> --lease ${body.resource})`)
         if (st === 429 && code === LIMIT_CODE) throw httpErr(429, `${auth} refused: this machine's agents already hold as many leases there as it allows`)
         if (st) throw httpErr(502, `${auth} refused (${st})`)

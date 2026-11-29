@@ -277,18 +277,24 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
 
   /**
    * What a link answered for messages handed to it: each one delivered, refused (no grant: it's told
-   * why, and not tried again), or to try again later.
+   * why, in our words, and not tried again), or to try again later. (links.js keeps the answer to ids
+   * and codes.)
    * @param {string} host @param {MessageRow[] | Envelope[]} batch
    * @param {{ results?: Record<string, string>, refused?: Record<string, string>, full?: string[] }} res
    */
   function linkAnswered(host, batch, res) {
     const results = res.results || {}, refused = res.refused || {}
     const noRoom = new Set(Array.isArray(res.full) ? res.full : [])
+    /** @param {MessageRow | Envelope} r */
+    const toName = r => 'to_name' in r ? r.to_name : r.to.slice(0, r.to.lastIndexOf('@'))
+    /** @param {string} code @param {MessageRow | Envelope} r */
+    const why = (code, r) => code === 'not-granted' ? `${host} doesn't let this network message ${toName(r)} there (its owner can allow it: natter grant)`
+      : code === 'expired' ? `it had expired when it reached ${host}` : code === 'malformed' ? `${host} couldn't read it` : `${host} didn't accept it`
     tx(() => {
       for (const r of batch) {
         const row = msgRow(r.id)
         if (results[r.id]) q.forwarded.run(now(), r.id)
-        else if (refused[r.id]) q.failed.run(`refused by ${host}: ${String(refused[r.id]).slice(0, 200)}`, now(), r.id)
+        else if (refused[r.id]) q.failed.run(`refused: ${why(String(refused[r.id]), r)}`, now(), r.id)
         else q.retry.run(now() + backoff(row?.attempts ?? 0), noRoom.has(r.id) ? `no room on ${host} for now` : `${host} didn't take it`, now(), r.id)
       }
     })
@@ -300,7 +306,9 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     for (const batch of batches(rows)) {
       try { linkAnswered(host, batch, await links.send(host, batch.map(envOf))) } catch (err) {
         const rest = rows.slice(rows.findIndex(r => r.id === batch[0].id))
-        tx(() => { for (const r of rest) q.retry.run(now() + backoff(r.attempts), errMsg(err), now(), r.id) })
+        // a machine the link doesn't have (a typo): no point trying for a week
+        const gone = /** @type {any} */ (err)?.status === 404
+        tx(() => { for (const r of rest) gone ? q.failed.run(errMsg(err), now(), r.id) : q.retry.run(now() + backoff(r.attempts), errMsg(err), now(), r.id) })
         return
       }
     }
@@ -369,6 +377,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
    */
   async function routeFor(host) {
     if (isSelf(host)) return 'self'
+    if (host.endsWith('.link') && !member(host)) return null      // a team link's name, never looked up (links.js)
     const uncontested = (/** @type {string} */ h) => contested(h) ? null : h
     if (member(host)) return uncontested(host)
     const alias = peerRow(host)?.alias_of
@@ -417,6 +426,11 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
   /** @param {string} host @param {DueRow[]} rows */
   async function deliver(host, rows) {
     if (links?.has(host)) return handOverLink(host, rows)
+    // for a link that has ended (never looked up as a name: .link is a public domain)
+    if (host.endsWith('.link') && !member(host)) {
+      tx(() => { for (const r of rows) q.failed.run(`${host} isn't a team link of this network's any more`, now(), r.id) })
+      return
+    }
     const dest = await routeFor(host)
     if (dest === 'self') { if (isSelf(host)) adoptSelfAlias(host); return }
     if (!dest) {
@@ -615,6 +629,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       linkAnswered(to.host, [e], /** @type {any} */ (res))
     } catch (x) {
       err = errMsg(x)
+      if (/** @type {any} */ (x)?.status === 404) { q.failed.run(err, now(), e.id); inFlight.delete(e.id); throw httpErr(404, `not sent: ${err}`) }
       q.retry.run(now() + backoff(0), err, now(), e.id)
     } finally { inFlight.delete(e.id) }
     const r = msgRow(e.id)

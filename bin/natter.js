@@ -203,6 +203,7 @@ async function main() {
       const day = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ')
       for (const l of links) {
         console.log(`${l.name}  (linked ${day(l.since)}${l.lastSeen ? `, last heard from here ${day(l.lastSeen)}` : ''}${l.lastError ? `; last try from here failed: ${l.lastError}` : ''})`)
+        if (l.problem) console.log(`  stopped: ${l.problem}`)
         console.log(`  its machines: ${l.machines.join(', ') || '(not heard from yet)'}`)
         const of = (/** @type {any[]} */ gs, /** @type {string} */ kind) => gs.filter(g => (g.kind || 'message') === kind)
         const mayM = of(l.out, 'message'), mayL = of(l.out, 'lease'), letsM = of(l.in, 'message'), letsL = of(l.in, 'lease')
@@ -220,8 +221,7 @@ async function main() {
       if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
       const r = await (await client()).req('POST', '/local/link/grant', { link: pos[0], ...(flags.lease ? { resource: flags.lease } : { agent: pos[1] }), for_ms: forMs, revoke: cmd === 'revoke' })
       const what = flags.lease ? `claim leases on ${r.what}` : `message ${r.what}`
-      const g = r.grants.find((/** @type {any} */ x) => x.agent === r.what && x.host === loadConfig().host && (x.kind === 'lease') === !!flags.lease)
-      return console.log(cmd === 'grant' ? `${r.name} may ${what} here until ${new Date(g?.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer ${what} here${flags.lease ? ' (a lease it held there has ended)' : ''}`)
+      return console.log(cmd === 'grant' ? `${r.name} may ${what} here until ${new Date(r.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer ${what} here${flags.lease ? ' (a lease it held there has ended)' : ''}`)
     }
     case 'unlink': {
       if (pos.length !== 1) throw new Error('usage: natter unlink <link>')

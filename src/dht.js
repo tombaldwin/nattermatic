@@ -46,6 +46,9 @@ const GET_CONCURRENCY = 8
 const MAX_RECORD = 1000                // what a DHT node stores
 const TOMBSTONE = Buffer.from([0])
 const OLD_SERVER_MS = 15 * 60_000      // after an epoch change, the last hour's key still takes connections this long (lookups are 10 min apart)
+// a connection through the DHT that carries nothing either way for this long is closed (the node keeps an
+// idle one 60 s for the next request: a little longer here, so that comes first)
+const CONN_IDLE_MS = 75_000
 const MAX_CONNECTIONS = 256            // DHT connections taken at once (each member keeps one to us for a minute: tls.js); anyone who sees an announcement can connect (they meet the gate, as at the TCP port)
 const MAX_RELAY_SESSIONS = 32          // relay sessions served at once
 const DIAL_MS = 10_000                 // a hole punch takes a few round trips
@@ -170,14 +173,20 @@ export function publishAddrs(cfg, publicIp) {
  * remoteAddress: nothing that checks for a loopback client (the local API) can mistake it for one.
  * @param {any} s @returns {Duplex}
  */
-export function toNodeStream(s) {
+export function toNodeStream(s, idleMs = 0) {
+  let last = Date.now()
+  /** @type {NodeJS.Timeout | undefined} */
+  let idle
+  // nothing either way for idleMs: closed (whatever stage it's at: TLS, or HTTP keep-alive)
+  const check = () => { if (Date.now() - last >= idleMs) d.destroy(); else idle = setTimeout(check, idleMs - (Date.now() - last)).unref?.() }
   const d = new Duplex({
-    write(chunk, _enc, cb) { if (s.write(chunk) === false) s.once('drain', () => cb()); else cb() },
+    write(chunk, _enc, cb) { last = Date.now(); if (s.write(chunk) === false) s.once('drain', () => cb()); else cb() },
     final(cb) { s.end(); cb() },
     read() { s.resume() },
-    destroy(err, cb) { s.destroy(); cb(err) },
+    destroy(err, cb) { clearTimeout(idle); s.destroy(); cb(err) },
   })
-  s.on('data', (/** @type {Buffer} */ c) => { if (!d.push(c)) s.pause() })
+  if (idleMs) idle = setTimeout(check, idleMs).unref?.()
+  s.on('data', (/** @type {Buffer} */ c) => { last = Date.now(); if (!d.push(c)) s.pause() })
   s.on('end', () => d.push(null))
   s.on('error', (/** @type {Error} */ e) => d.destroy(e))
   s.on('close', () => { if (!d.destroyed) d.destroy() })
@@ -191,11 +200,12 @@ export function toNodeStream(s) {
  *   cfg: import('./types.js').Config,
  *   roster: import('./roster.js').Roster,
  *   onPeer: (p: { fp: string, host: string, addrs: string[], pub: string, relay: string }) => void,
- *   serve?: (conn: Duplex) => void,
+ *   serve?: (conn: Duplex, kind: 'node' | 'pair') => void,
  *   log: (...a: unknown[]) => void,
  *   stats?: ReturnType<typeof import('./stats.js').createStats>,
  *   now?: () => number,
- * }} o serve: hand a connection that came in over the DHT to the node's TLS server
+ * }} o serve: hand a connection that came in over the DHT to the node's TLS server (or, for a team
+ *   link's pairing code, to the one that answers only pairing)
  */
 export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = Date.now }) {
   /** @type {any} */
@@ -245,24 +255,29 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   }
 
   // ---- taking connections under our key for the hour ----
-  let open = 0
-  /** @param {any} keyPair */
-  async function listenOn(keyPair) {
-    const server = dht.createServer({ accept: () => open < MAX_CONNECTIONS }, (/** @type {any} */ sock) => {
+  /** @type {Set<any>} connections open now (closed at stop: a server's close doesn't end them) */
+  const conns = new Set()
+  /** @param {any} keyPair @param {'node' | 'pair'} [kind] */
+  async function listenOn(keyPair, kind = 'node') {
+    const server = dht.createServer({ accept: () => conns.size < MAX_CONNECTIONS }, (/** @type {any} */ sock) => {
       if (!serve) return sock.destroy()
-      open++
+      conns.add(sock)
       count('accepted')
-      sock.on('close', () => { open-- })
+      sock.on('close', () => { conns.delete(sock) })
       sock.on('error', () => {})
-      serve(toNodeStream(sock))
+      serve(toNodeStream(sock, CONN_IDLE_MS), kind)
     })
     await server.listen(keyPair)
     return server
   }
   /** @type {any} the server for the key we announce now */
   let server = null
+  /** @type {string} the key it listens under (hex) */
+  let serverKey = ''
   /** @type {Set<any>} servers for last hour's key, closing soon */
   const retiring = new Set()
+  /** @type {string} the discovery key the running server's key is from */
+  let heldDk = ''
 
   /** @type {{ dk: string, epoch: number, topic: Buffer, keyPair: any, addrs: string } | null} what we announced last */
   let current = null
@@ -282,15 +297,20 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     const prev = current
     const at = now()
     const value = sealRecord({ dk, epoch, net: cfg.net, me, pub: keyPair.publicKey.toString('hex'), addrs, at, relay: ownRelay?.publicKey ?? '' })
-    if (!prev || !prev.topic.equals(topic)) {
+    // (a retry after a failed announce finds the server for this key already listening)
+    if (serverKey !== keyPair.publicKey.toString('hex')) {
       const old = server
       server = await listenOn(keyPair)
+      serverKey = keyPair.publicKey.toString('hex')
       // last hour's key still takes connections a while (members find the new one at their next
-      // lookup); after a removal it stops at once: the removed machine may know it
+      // lookup); after a removal it stops at once, and so does any older one: the removed machine may know them
       if (old) {
-        if (prev?.dk !== dk) void old.close().catch(() => {})
-        else { retiring.add(old); setTimeout(() => { retiring.delete(old); void old.close().catch(() => {}) }, OLD_SERVER_MS).unref?.() }
+        if (heldDk !== dk) {
+          void old.close().catch(() => {})
+          for (const r of retiring) { retiring.delete(r); void r.close().catch(() => {}) }
+        } else { retiring.add(old); setTimeout(() => { if (retiring.delete(old)) void old.close().catch(() => {}) }, OLD_SERVER_MS).unref?.() }
       }
+      heldDk = dk
     }
     await dht.announce(topic, keyPair).finished()
     count('announce')
@@ -441,9 +461,11 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
    * punched through both NATs, or, if that fails and a relay is known, paired through the relay (and
    * that machine is dialled through the relay straight away for a while). Relays carry only what can't
    * go direct.
-   * @param {string} pub hex @returns {Promise<Duplex>}
+   * @param {string} pub hex @param {{ home?: boolean }} [o] home: a member's key (not found: our members
+   *   may have moved, so look again soon); a team link's or a pairing code's isn't
+   * @returns {Promise<Duplex>}
    */
-  async function dial(pub) {
+  async function dial(pub, { home = true } = {}) {
     if (closed) throw new Error('DHT stopped')
     if (!RELAY_KEY.test(pub)) throw new Error('bad DHT key')
     // a node that hasn't bootstrapped yet finds no one (a link made right after starting, say)
@@ -455,7 +477,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     } catch (e) {
       const code = String(/** @type {any} */ (e)?.code)
       // the member isn't under that key any more (a new hour, or a removal moved everyone): look again soon
-      if (/PEER_NOT_FOUND/.test(code)) { count('dialFailed'); lookupSoon(true); throw new Error(`could not connect through the DHT: ${code}`) }
+      if (/PEER_NOT_FOUND/.test(code)) { count('dialFailed'); if (home) lookupSoon(true); throw new Error(`could not connect through the DHT: ${code}`) }
       if (!relay || relayFirst) { count('dialFailed'); throw new Error(`could not connect through the DHT: ${code !== 'undefined' ? code : errMsg(e)}`) }
     }
     // found, but no hole could be punched: through the relay
@@ -475,13 +497,15 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   /**
    * Take connections under the key from `seed` too (a team link's key for the hour, or a pairing
    * code's), handed to `serve` as ours are. Returns a function that stops it.
-   * @param {Buffer} seed @returns {Promise<() => Promise<void>>}
+   * @param {Buffer} seed @param {{ pair?: boolean }} [o] pair: a pairing code's (its connections are
+   *   served apart, by what answers pairing only)
+   * @returns {Promise<() => Promise<void>>}
    */
-  async function listen(seed) {
+  async function listen(seed, { pair = false } = {}) {
     if (closed) throw new Error('DHT stopped')
     // a server started before the DHT has bootstrapped is announced to nobody, and so can't be found
     try { await dht.fullyBootstrapped() } catch {}
-    const s = await listenOn(DHT.keyPair(seed))
+    const s = await listenOn(DHT.keyPair(seed), pair ? 'pair' : 'node')
     extra.add(s)
     return async () => { extra.delete(s); await s.close() }
   }
@@ -506,6 +530,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
       if (soon) clearTimeout(soon)
       if (current) try { await dht.unannounce(current.topic, current.keyPair) } catch {}
       for (const s of [server, ...retiring, ...extra, ownRelay?.server]) if (s) try { await s.close() } catch {}
+      for (const c of conns) c.destroy()
       try { await dht.destroy() } catch {}
     },
   }

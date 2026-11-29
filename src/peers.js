@@ -105,12 +105,14 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     return { ...base, peers: peersFor(host), digest, ...(d.digest === digest ? {} : { records: roster.records }) }
   }
   /**
-   * The records we hold that `theirs` (a member's whole roster) lacks. @param {unknown} theirs
+   * The records we hold that `theirs` (a member's whole roster) lacks, or holds without the link-form
+   * signature ours carries (see resign in roster.js). @param {unknown} theirs
    */
   function lacking(theirs) {
-    const have = new Set()
-    for (const r of Array.isArray(theirs) ? theirs : []) { try { have.add(recId(r)) } catch {} }
-    return roster.records.filter(r => !have.has(recId(r)))
+    /** @type {Map<string, boolean>} id -> whether theirs carries an lsig */
+    const have = new Map()
+    for (const r of Array.isArray(theirs) ? theirs : []) { try { have.set(recId(r), typeof r?.lsig === 'string') } catch {} }
+    return roster.records.filter(r => !have.has(recId(r)) || (!!r.lsig && !have.get(recId(r))))
   }
   const knownPeers = () => [...roster.members.values()].filter(m => m.fp !== me.fp).map(m => m.host)
 
@@ -292,8 +294,10 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
         : `${target}: ${errMsg(e)}${netHint(e)}`
       if (!probe) noteReach(host, reason)
       // no cause: errMsg would add the connection's details a second time
+      // (a version error stays one, so call() doesn't try the same machine another way for the same answer)
+      if (e instanceof ProtoError) throw Object.assign(new ProtoError(e.theirs), { message: `${host}: ${reason}`, reason })
       const Kind = e instanceof TimeoutError ? TimeoutError : Error
-      throw Object.assign(new Kind(e instanceof ProtoError ? `${host}: ${reason}` : `${host} at ${reason}`), { reason })
+      throw Object.assign(new Kind(`${host} at ${reason}`), { reason })
     }
   }
 
@@ -359,7 +363,9 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const key = `${host} ${addr}`
     try {   // nothing awaits this, so a failed write here (a full disk) must stop here too
       const cur = peerRow(host)
-      if (cur?.addr === addr) {
+      // (seen again at the address it had, while it's reached through the DHT: home from the café on the
+      // same address. Checked as a new one would be, and TCP comes first again if it answers)
+      if (cur?.addr === addr && !(refresh && viaDht.has(host))) {
         if (!refresh) return
         q.upsertPeer.run(host, null, now(), 0)
         if (q.wake.run(host).changes) kick()

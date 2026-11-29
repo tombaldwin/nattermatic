@@ -33,9 +33,9 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
 - **The code** is a number and three words from a list of 256: about 34 bits. scrypt (N=2^15)
   stretches it into two keys. `seed` gives the HyperDHT key the first machine listens on for 10
   minutes. `auth` gives the proofs exchanged inside the connection.
-- **Inside the connection,** each machine sends four things: `HMAC(auth, role ‖ exporter)`, its
-  machine certificate and signature over the exporter, its network's member list (signed records),
-  and its share of the link key.
+- **Inside the connection,** each machine sends three things: `HMAC(auth, role ‖ exporter)`, its
+  machine certificate and signature over the exporter, and its network's member list in link form
+  (see Who's who).
 - **Each side checks the other** before taking any of it:
   - its proof of the code;
   - its signature;
@@ -45,32 +45,27 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
 - **Fail closed:**
   - One wrong proof ends every pairing under way: an attacker gets one guess.
   - A code works once.
-  - Pairing is answered only on connections that came through the DHT, and nothing is read until the
-    proof (a header) has checked out.
-
-## The link key
-
-- **Each network has its own share:** `side = HMAC(home discovery key, link id)`. Every machine of
-  the network can work it out, and no other machine can.
-- **The two shares, swapped at pairing, combine into the link key K.** K opens the link's gate. From
-  it, each machine of either network has a HyperDHT key of its own for each hour:
-  `keyPair(HMAC(HKDF(K), epoch ‖ machine fp))`. Every machine listens on its own key and dials the
-  other network's machines, using its copy of their member list. Nothing is published.
-- **A removal at home brings a new discovery key**, so a new share and a new K. The removed machine
-  can't work them out:
-  - Your machines stop listening under the old K at once.
-  - The machine that made the removal greets every machine of every linked network straight away.
-    It dials under the old K, which they still listen on, and sends your new share and your member
-    list, which no longer has the removed machine.
-  - The machines it reaches switch to the new K and refuse the removed machine.
-  - Their other machines hear of your new share from them with their next greeting, and then stop
-    listening under the old K too.
-- **The same happens the other way** when they remove one of theirs.
+  - Pairing is answered only on connections to the code's own DHT key, by a server that answers
+    nothing else, so no other connection can end a pairing; and nothing is read until the proof (a
+    header) has checked out. The code's listener closes once the answer has gone (closing it sooner
+    would cut a connection paired through a relay).
+  - A `natter link` given up on (Ctrl-C) ends its pairing: the code stops working and the name is free.
+  - Linking is refused while the member list has a record that can't be shown in link form yet.
 
 ## Who's who
 
-- **Each network keeps a copy of the other's member list**, signed records checked as its own are.
-  It is brought up to date over the link whenever the digests differ.
+- **Each network keeps a copy of the other's member list, in link form**: the signed records, with
+  each discovery key replaced by `dkHash(dk) = HMAC(dk, "nattermatic-link-view-1")`. A record that
+  carries a key (the founder's add, a removal, a snapshot) has a second signature by its signer over
+  that form, under a label of its own, so neither form's signature passes for the other's. The other
+  network checks every record as its own are checked, and learns no key that opens anything of yours:
+  gate tags, beacons and DHT records are all keyed by the discovery key itself.
+- **Records made before this version** have no second signature. The machine that signed one signs
+  it again when it starts this version, and the signature spreads with the usual greetings. Until
+  then none of the list is shown to links (fail closed: a list missing one could leave out a removal),
+  and `natter links` says why. The founder's `natter compact` replaces old records too.
+- **It is brought up to date over the link** whenever the digests differ, and taken in at no more
+  than 500 records a minute per link (each costs a signature check), as for members (#9).
 - **What a connection under K must do:**
   - prove, on that connection, the machine key of a current member of the linked network;
   - after that, use `/v1/link/*` only. It is never past the home gate, and never a member.
@@ -79,16 +74,43 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   key) gets `link-unknown-member`. It then sends its network's records, which prove themselves, and
   tries again.
 
+## The link key
+
+- **Each network's share is worked out from the hash of its newest key:**
+  `side = HMAC(dkHash(dk), link id)`. Nothing sends a share or takes one on a machine's word: each
+  side works out the other's from its checked copy of the other's list, whose newest key hash comes in
+  only with a removal (or snapshot) signed by the machine that made it.
+- **The two shares make the link key K.** K opens the link's gate. From it, each machine of either
+  network has a HyperDHT key of its own for each hour: `keyPair(HMAC(HKDF(K), epoch ‖ machine fp))`.
+  Every machine listens on its own key and dials the other network's machines, using its copy of
+  their member list. Nothing is published. Dialling tries the hour and either side of it at once.
+- **A removal at home brings a new discovery key**, so a new share and a new K, which the removed
+  machine can't work out:
+  - Your machines listen under K from your newest keys still in grace (three at most), and their gate
+    takes any of them. A removed machine of yours is refused there anyway: it isn't a member of theirs.
+    So their machines that haven't heard yet still find you, and get your new list with the answer.
+  - The machine that made the removal greets every machine of every linked network straight away,
+    under the old K, which they still listen on, with your new list. A link none of whose machines
+    has it yet is greeted so every minute until one does.
+  - A machine of theirs that takes your new list switches to the new K, refuses the removed machine,
+    and tells its other machines the new key hash with their next greeting, so they switch too.
+- **The same happens the other way** when they remove one of theirs. A compaction is the same as a
+  removal here: its new key comes in signed by the founder.
+
 ## Shared at home
 
 - **What travels between your machines:** what your network knows about its links (your name for each,
-  their share, the machine you paired with and its certificate, and the grants each way). It goes with
-  the usual greetings between your machines, whenever two machines' digests differ, and a change asks
-  for a greeting round within a second.
+  the hash of their newest key, so a machine with no copy of their list can reach them and fetch one,
+  the machine you paired with and its certificate, and the grants each way). It goes with the usual
+  greetings between your machines, whenever two machines' digests differ (worked out in one order,
+  whatever order things were learnt in), and a change asks for a greeting round within a second.
 - **How changes merge:** newer wins, field by field. Name and pairing go by when they last changed.
-  Their share goes by which of their discovery keys it is from. Each grant goes by when it was given
-  or revoked.
-- **Ending a link** leaves a record for 30 days, so every machine of yours hears of it.
+  Their key hash goes by when that key came in. Each grant goes by when it was given or revoked.
+- **Ending a link** leaves a record for 30 days, so every machine of yours hears of it, and revokes
+  every grant it had. A link made again with the same network has a new id: the newer replaces the
+  older whole, so the old grants don't come back.
+- **Two links with one name** (made on two machines of yours before they heard of each other): the one
+  made first keeps it, and the other becomes `<name>-2`, the same on every machine.
 - **Their member list:** each of your machines keeps its own copy, and fetches it from the machine
   you paired with the first time it needs it.
 
@@ -102,8 +124,13 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   there as soon as that machine has heard of it: at once if it is that machine's own agent.
   - The other network is told what it may do, only to show it.
 - **Reply grants:** when an agent here messages a link, that link may answer that agent for a day.
-- **Limits:** 60 messages a minute per link to each machine, the usual message size limits, and up to
-  64 links per network.
+- **Limits:** 60 messages a minute per link to each machine, the usual message size limits, up to
+  64 links per network, and 256 grants per link (revoked and ended ones are kept 30 days, to spread).
+- **What a link answers is kept to codes:** a refusal says `not-granted`, `expired` and so on, and the
+  words shown to the sender are written by its own node. What it says it allows us is shown only for
+  machines on its list. Nothing it writes reaches an agent as nattermatic's words.
+- **A `.link` name is never looked up in DNS** (`.link` is a public domain): a message for a link
+  that has ended fails, and one for a machine the link doesn't have is refused at once.
 
 ## Leases across a link
 
@@ -144,8 +171,8 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   supervised mode.
   - It learns your member list (machine names and keys), as you learn its list. That's what lets any
     of your machines take part.
-  - It learns nothing else of your network: not your discovery key, not where your machines are
-    beyond what the DHT shows.
+  - It learns hashes of your discovery keys, which open nothing, and nothing else of your network:
+    not your discovery keys, not where your machines are beyond what the DHT shows.
   - A member it adds is trusted by the link, as your own members are by you. A link is between
     people.
 - **A removed machine of either network:** it can't work out the new link key, so it can't find the
@@ -153,10 +180,13 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   removal refuses it.
   - It could still reach a machine of the other network that hasn't heard yet, until that machine's
     next greeting from its own home (a minute or two). The machine that made the removal greets all
-    of theirs it knows at once, to keep that short.
+    of theirs it knows at once, and keeps greeting until one has your new list, to keep that short.
+- **A machine of the linked network:** it can't change the link key (shares aren't sent), can't
+  remove machines of yours or theirs from your copy (records are checked), and can make your machine
+  check at most 500 of its records a minute.
 - **DHT nodes and relays:** they see that two IP addresses talk, when, and how much, as for home
   traffic through the DHT. They can't tell which link a key belongs to, or link one hour's key to the
-  next.
+  next: each connection gets a certificate of its own.
 
 ## Not yet
 

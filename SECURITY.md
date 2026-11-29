@@ -106,23 +106,32 @@ the same membership from the same records.
   uses an address in it only once the machine there proves its key, like any other address. Records
   carry IP addresses, never names. A machine also takes connections through the DHT, under that
   hour's key: they carry the same TLS connection and identity checks as the port, and anyone who knows
-  the key meets the same gate. When no hole can be punched, a connection can go through a blind relay
+  the key meets the same gate. Each gets a certificate of its own, so the hourly keys can't be tied
+  together by it; one that carries nothing for 75 s is closed, a TLS handshake must finish in 10 s, and
+  when they're nearly all taken the oldest that hasn't passed a gate makes way. When no hole can be punched, a connection can go through a blind relay
   (a member's, or one configured), which passes on encrypted traffic it can't read. See
   docs/design/dht-discovery.md for what DHT nodes and relays can see.
 - **Team links (being tested).** Your network can be linked with someone else's (`natter link`). A
   short code read out from one person to the other is stretched with scrypt. Each side proves it
   knows the code on the TLS connection the two machines make through the DHT, signs that connection
   with its machine key, and shows it's a member of the network it names, by that network's own
-  signed records. A wrong code ends every pairing under way, a code works once and lasts 10 minutes,
-  and both people are shown the same three words to compare. Each network's share of the link's key
-  comes from its own discovery key, so a removal on either side brings a new key the removed machine
-  can't work out, and the side that removed it tells the other at once. A connection under a link's
+  signed records. A wrong code ends every pairing under way (pairing is answered only on the code's
+  own DHT key), a code works once and lasts 10 minutes, and both people are shown the same three words
+  to compare. A linked network is sent your member list in link form: every record signed as at home,
+  but with each discovery key replaced by a one-way hash of it, so it never learns a key that opens
+  your gates, beacons or DHT records. Each network's share of the link's key comes from that hash of
+  its newest key, worked out by the other side from its checked copy of the list, never taken on a
+  machine's word; so a removal on either side brings a new key the removed machine can't work out,
+  signed by the machine that made the removal. A connection under a link's
   key must prove the key of a current member of the linked network, by a copy of its member list
   kept up to date over the link, checked on every request, and it can use the link's routes only:
   it is never a member. The machine that delivers enforces the grants, so a link can message only
   the agents it was allowed, and claim leases only on the resources it was allowed (never list or
   break them); a revoke ends its lease. Its messages are marked as from `<agent>@<machine>.<name>.link`, and
-  agents are told to answer them and check with their user before anything else. See
+  agents are told to answer them and check with their user before anything else. Nothing a linked
+  machine writes reaches an agent as nattermatic's own words: its answers are kept to status codes, and
+  what it says it allows us is shown only for machines on its list. A `.link` name is never looked up
+  in DNS. See
   docs/design/team-links.md.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
@@ -183,8 +192,11 @@ the same membership from the same records.
 - **A team link's code can be taken by whoever hears it first.** Someone who overhears it can pair
   in its place within its 10 minutes. The real other side then can't pair, and the confirmation words
   won't match: end it with `natter unlink`. A linked network learns your member list (machine names
-  and keys), and trusts any machine you add. A machine you remove can still reach a machine of a
-  linked network that hasn't heard of the removal yet, for a minute or two.
+  and keys, and hashes of your discovery keys), and trusts any machine you add. A machine you remove
+  can still reach a machine of a linked network that hasn't heard of the removal yet, for a minute or
+  two. A change to the member list made on a machine running a version before team links can't be
+  shown to a linked network until that machine is upgraded (or the founding machine runs `natter
+  compact`); until then your links stop, rather than go on with a list that might leave out a removal.
 
 - **Members are trusted.** Any member can invite machines, and a machine can remove the ones that
   joined after it. A compromised member could quietly add extra machines before you remove it.

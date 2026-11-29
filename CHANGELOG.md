@@ -13,8 +13,10 @@
   told about it as your own do, and revoking the grant ends its lease. An agent that messages a link
   can be answered by it for a day. Messages from a link are marked with its name and wake the agent as any
   message does; agents answer them but check with you before doing anything else they ask. `natter
-  links` shows them, and `natter unlink` ends one. Machines need DHT discovery on to use links. See
-  docs/design/team-links.md.
+  links` shows them, and `natter unlink` ends one. A linked network is sent your member list with
+  each discovery key replaced by a hash of it, so it never learns a key that opens anything of yours;
+  records made on an older nattermatic are signed again when the machine that made them starts this
+  one. Machines need DHT discovery on to use links. See docs/design/team-links.md.
 - **Machines can find each other on a DHT (opt-in, for testing).** With `"dht": true` in config.json
   (or `NATTERMATIC_DHT=1`), a node publishes where it can be reached on HyperDHT and looks up the other
   members' records, then dials those addresses over the same TLS connections as before. A record is
@@ -36,6 +38,11 @@
   request, and the next request to that machine goes on it, so machines in conversation don't look each
   other up and punch a hole for every message. `scripts/nat-lab.mjs` tries it behind NAT routers in
   Docker, and `scripts/dht-pair.mjs` measures a pair of machines on two real networks.
+- **Leases: three edge cases fixed.** A session that comes back after its adapter restarts keeps its
+  lease even if the request to carry it over has to be sent twice. An agent passed over in the line
+  because its session had gone is now told the resource is free, in its inbox, rather than nothing. And
+  `natter lease break` meant for a lease that has just run out no longer ends the hold made for the
+  next in line, and a list shows that hold rather than the lease with no time left.
 - **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
   intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
   machines that started together (a whole network after a power cut, or a scale test) drift apart

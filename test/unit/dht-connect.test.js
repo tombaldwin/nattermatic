@@ -16,7 +16,8 @@ import { Roster } from '../../src/roster.js'
 import { exporterOf, PROTO, authedRequest, closeIdle } from '../../src/tls.js'
 import { proveAuth } from '../../src/crypto.js'
 import { createPeers } from '../../src/peers.js'
-import { startDht } from '../../src/dht.js'
+import { startDht, toNodeStream } from '../../src/dht.js'
+import { EventEmitter } from 'node:events'
 import { sleep } from '../../src/config.js'
 
 const A = newIdentity(), B = newIdentity()
@@ -175,4 +176,17 @@ test('the relay a member runs is named in its record, and pairs two ends as Hype
     await tn.destroy()
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('a connection through the DHT that carries nothing either way is closed after a while; one in use is not', async () => {
+  const fake = () => Object.assign(new EventEmitter(), { destroyed: false, write: () => true, end() {}, resume() {}, pause() {}, destroy() { this.destroyed = true; this.emit('close') } })
+  const quiet = fake(), busy = fake()
+  const q = toNodeStream(quiet, 150), b = toNodeStream(busy, 150)
+  q.on('error', () => {}); b.on('error', () => {}); b.resume()
+  const beat = setInterval(() => busy.emit('data', Buffer.from('x')), 40)
+  await sleep(400)
+  clearInterval(beat)
+  assert.ok(quiet.destroyed && q.destroyed, 'silent: closed')
+  assert.ok(!busy.destroyed, 'in use: kept')
+  b.destroy()
 })

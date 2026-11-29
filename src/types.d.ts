@@ -111,6 +111,13 @@ export interface RosterRecord {
   /** snapshot: the discovery keys that still open gates, oldest first: [key, when it came in] */
   keys?: [string, number][]
   sig: string
+  /** a record that carries a discovery key (genesis add, remove, snapshot): the signer's signature
+   * over its link form (linkForm in crypto.js), what a linked network is sent and checks */
+  lsig?: string
+  /** link form only: dk's hash (dkHash), in place of dk */
+  dkh?: string
+  /** link form only (snapshot): keys, each hashed */
+  khs?: [string, number][]
 }
 
 /** A current member, as computed from the roster. */

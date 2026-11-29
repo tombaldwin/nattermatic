@@ -345,7 +345,9 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     // the first in line, passing over agents on this machine whose session has gone
     const line = /** @type {{ host: string, name: string }[]} */ (q.waiters.all(resource))
     const w = line.find(x => x.host !== host() || sessions.has(x.name))
-    for (const x of line.slice(0, w ? line.indexOf(w) : line.length)) q.unwaitOne.run(resource, x.host, x.name)
+    // the ones passed over were told they'd hear when it's their turn: they hear it's free (in their
+    // inbox, for when they're back), as everyone does when nobody is held for
+    for (const x of line.slice(0, w ? line.indexOf(w) : line.length)) { q.unwaitOne.run(resource, x.host, x.name); tell(x.host, x.name, { kind: 'free', ...about }) }
     if (!w) return
     q.unwaitOne.run(resource, w.host, w.name)
     const t = now()
@@ -430,6 +432,8 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
    */
   function rebind({ resource, holder, old_sid }) {
     const row = current(resource)
+    // asked again (its answer was lost, and the request resent): it's done already
+    if (row && row.kind === 'session' && row.holder_host === holder.host && row.holder_name === holder.name && row.holder_sid === holder.sid) return { ok: true, lease: view(row) }
     if (!row || row.kind !== 'session' || row.holder_host !== holder.host || row.holder_name !== holder.name || row.holder_sid !== old_sid) return { ok: false }
     q.rebind.run(holder.sid, holder.name, resource, holder.host, old_sid)
     missing.delete(row.id)
@@ -438,8 +442,10 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
 
   /** @param {{ resource: string, holder: Holder, takeover?: unknown }} d */
   function release({ resource, holder, takeover }) {
+    const was = /** @type {LeaseRow | undefined} */ (q.get.get(resource))
     const row = current(resource)
-    if (!row) return { ok: true, released: false }
+    // nothing, or the lease it meant ran out just now and is held for the next in line: that hold stays
+    if (!row || (was && row.id !== was.id)) return { ok: true, released: false }
     // held for it, and it doesn't want it after all: the next in line hears
     if (heldFor(row, holder)) { end(row, 'released'); return { ok: true, released: false } }
     if (!holds(row, holder) && !(earlierSelf(row, holder) && takeover === true)) return { ok: false, lease: view(row), same_name: earlierSelf(row, holder) }
@@ -449,15 +455,17 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
 
   /** A person, from a terminal on some machine of the network. @param {{ resource: string, by: string }} d */
   function breakLease({ resource, by }) {
+    const was = /** @type {LeaseRow | undefined} */ (q.get.get(resource))
     const row = current(resource)
-    if (!row) return { ok: true, broken: false }
+    // the lease meant ran out just now, and the resource is held for the next in line: not that
+    if (!row || (was && row.id !== was.id)) return { ok: true, broken: false }
     end(row, 'broken', { by })
     return { ok: true, broken: true, lease: view(row) }
   }
 
   /** The leases held here (the first 1000: a list is for reading, and names are anyone's to make up). */
   function list() {
-    return /** @type {LeaseRow[]} */ (q.all.all()).filter(r => current(r.resource)).slice(0, 1000).map(view)
+    return /** @type {LeaseRow[]} */ (q.all.all()).map(r => current(r.resource)).filter(r => r !== null).slice(0, 1000).map(view)
   }
 
   /**
@@ -585,7 +593,7 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
         else forget(h.authority, h.resource, h.sid)
       } catch (e) {
         if (unaskable(h, e, 'renew')) continue
-        unreachable.set(h.authority, now())
+        if (unreached(e)) unreachable.set(h.authority, now())
         log(`could not renew the lease on ${h.resource}@${h.authority}: ${/** @type {any} */ (e)?.message || e}`)
       }
     }
@@ -593,16 +601,21 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
 
   /**
    * `ask` refused to ask `h.authority` at all (409): its name is two machines' now (see contested in
-   * peers.js), and will be until a person removes one. Nothing can renew or release the lease, so it
-   * runs out there on its own, and this machine's record of it goes rather than being tried every pass.
+   * peers.js), and will be until a person removes one. Or the authority won't have it (403: a team
+   * link's grant for that resource was revoked or ran out). Nothing can renew or release the lease, so
+   * it runs out there on its own, and this machine's record of it goes rather than being tried every pass.
    * @param {HeldRow} h @param {unknown} e @param {string} what
    */
   function unaskable(h, e, what) {
-    if (/** @type {any} */ (e)?.status !== 409) return false
+    const st = /** @type {any} */ (e)?.status
+    if (st !== 409 && st !== 403) return false
     forget(h.authority, h.resource, h.sid)
     log(`could not ${what} the lease on ${h.resource}@${h.authority}, and won't try again (it runs out there): ${/** @type {any} */ (e)?.message || e}`)
     return true
   }
+
+  /** Did asking fail because the authority couldn't be reached (so its other leases wait a while too)? @param {unknown} e */
+  const unreached = e => { const st = /** @type {any} */ (e)?.status; return st === undefined || st === 503 }
 
   /**
    * A session connected with a new id under a name whose earlier session held leases and has gone:
@@ -638,7 +651,7 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
       } else forget(h.authority, h.resource, h.sid)
     } catch (e) {
       if (unaskable(h, e, 'carry over')) return
-      unreachable.set(h.authority, now())
+      if (unreached(e)) unreachable.set(h.authority, now())
       log(`could not carry over the lease on ${h.resource}@${h.authority}: ${/** @type {any} */ (e)?.message || e}`)
     }
   }

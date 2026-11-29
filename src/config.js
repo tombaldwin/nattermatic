@@ -239,7 +239,8 @@ export function loadConfig() {
     discovery: process.env.NATTERMATIC_DISCOVERY ? process.env.NATTERMATIC_DISCOVERY !== '0' : file.discovery !== false,
     // finding members on HyperDHT (Natterama stage 1a): off unless asked for
     dht: process.env.NATTERMATIC_DHT ? process.env.NATTERMATIC_DHT === '1' : file.dht === true,
-    dhtBootstrap: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).filter(validAddr),
+    // host:port, as HyperDHT takes it: it can't parse an IPv6 one ("[::1]:49737"), and one it can't parse stops the DHT
+    dhtBootstrap: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).filter(a => validAddr(a) && !a.startsWith('[')),
     dhtAddrs: strList(file.dhtAddrs),
     dhtRelays: strList(file.dhtRelays),
     dhtRelayServe: file.dhtRelayServe === true,

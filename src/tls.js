@@ -120,7 +120,7 @@ async function readAll(res, max) {
 // that proved itself on it. One idle connection per name: a request while it's in use makes another.
 const IDLE_MS = 45_000                 // less than the server keeps an idle DHT connection (node.js: 60 s)
 const REUSED_WAIT = 1_500              // silence waited out on a kept connection before trying a new one
-/** @typedef {{ agent: https.Agent, sock: tls.TLSSocket, peerFp: string, base: { host: string, port: number, agent: https.Agent, servername: string } }} Conn */
+/** @typedef {{ agent: https.Agent, sock: tls.TLSSocket, peerFp: string, base: { host: string, port: number, agent: https.Agent, servername: string }, parkedAs?: string }} Conn parkedAs: the name it was last kept under (its close is watched once, whatever it's kept under) */
 /** @type {Map<string, { conn: Conn, timer: ReturnType<typeof setTimeout> }>} */
 const idle = new Map()
 /** An idle connection under `name` to a machine we still accept, or null. @param {string} name @param {Map<string, crypto.KeyObject>} accept */
@@ -138,7 +138,13 @@ function park(name, conn) {
   const timer = setTimeout(() => { if (idle.get(name)?.conn === conn) idle.delete(name); conn.agent.destroy() }, IDLE_MS)
   timer.unref?.()
   idle.set(name, { conn, timer })
-  conn.sock.once('close', () => { if (idle.get(name)?.conn === conn) { clearTimeout(timer); idle.delete(name) } })
+  if (conn.parkedAs === undefined) {
+    conn.sock.once('close', () => {
+      const n = /** @type {string} */ (conn.parkedAs), e = idle.get(n)
+      if (e?.conn === conn) { clearTimeout(e.timer); idle.delete(n) }
+    })
+  }
+  conn.parkedAs = name
 }
 /** Close every idle connection (a node stopping, a test ending). */
 export function closeIdle() { for (const [name, e] of idle) { clearTimeout(e.timer); idle.delete(name); e.conn.agent.destroy() } }

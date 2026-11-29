@@ -356,11 +356,12 @@ test('the line passes over sessions here that have gone, and on from one that de
   assert.ok(L.claim({ resource: 'db', holder: session('web') }).ok)
   for (const w of [session('gone'), session('c', undefined, 'c.test'), session('b')]) L.claim({ resource: 'db', holder: w, notify: true })
   L.release({ resource: 'db', holder: session('web') })
-  assert.deepEqual(told.map(m => m.to), ['c@c.test'], 'gone@a.test has no session here any more: passed over')
+  assert.deepEqual(told.map(m => m.to), ['gone@a.test', 'c@c.test'], 'gone@a.test has no session here any more: passed over, and told it\'s free (for when it\'s back)')
+  assert.doesNotMatch(told[0].body, /next in line/)
   // c doesn't want it after all: releasing what's held for it hands it on
   assert.deepEqual(L.release({ resource: 'db', holder: session('c', undefined, 'c.test') }), { ok: true, released: false })
-  assert.deepEqual(told.map(m => m.to), ['c@c.test', 'b@a.test'])
-  assert.match(told[1].body, /web@a\.test's lease was released\), and you're next in line/)
+  assert.deepEqual(told.map(m => m.to), ['gone@a.test', 'c@c.test', 'b@a.test'])
+  assert.match(told[2].body, /web@a\.test's lease was released\), and you're next in line/)
   assert.ok(L.claim({ resource: 'db', holder: session('b') }).ok)
   assert.equal(L.claim({ resource: 'db', holder: session('gone'), notify: true }).place, 1, 'one passed over can wait again, at the back')
 })
@@ -377,4 +378,61 @@ test('a lease that ends with nobody waiting is simply free; one with waiters is 
   L.breakLease({ resource: 'db', by: 'cli@a.test' })
   assert.deepEqual(L.list().map(l => [l.resource, l.holder, l.kind, l.note]), [['db@a.test', 'api@a.test', 'reserved', '']])
   assert.equal(cleanLease(L.list()[0], 'a.test')?.kind, 'reserved', 'and in what another machine is told')
+})
+
+test('a team link\'s grant revoked or run out (403): that lease is forgotten, and the machine\'s other leases are still renewed', async () => {
+  const { L, sessions, tick } = setup()
+  sessions.set('gus', { token: 'tok', owner: 0, lastActive: 0 })
+  const sid = sessionId('tok')
+  L.noteHeld('h.bob.link', 'testdb', session('gus', sid), 2 * MIN)
+  L.noteHeld('h.bob.link', 'zcache', session('gus', sid), 2 * MIN)
+  /** @type {string[]} */
+  const asked = []
+  const ask = async (/** @type {string} */ a, /** @type {Record<string, unknown>} */ b) => {
+    asked.push(`${b.resource}`)
+    if (b.resource === 'testdb') throw Object.assign(new Error('not granted'), { status: 403 })
+    return { ok: true }
+  }
+  tick(MIN); sessions.get('gus').lastActive = Date.now() + 1e12
+  await L.renewActive(ask)
+  assert.deepEqual(asked.sort(), ['testdb', 'zcache'], 'the other lease is renewed in the same pass')
+  assert.deepEqual(L.heldRows().map(h => h.resource), ['zcache'])
+  // an error that isn't the machine being out of reach doesn't hold up its other leases either
+  L.noteHeld('h.bob.link', 'q', session('gus', sid), 2 * MIN)
+  const ask2 = async (/** @type {string} */ a, /** @type {Record<string, unknown>} */ b) => { asked.push(`${b.resource}`); if (b.resource === 'q') throw Object.assign(new Error('busy'), { status: 429 }); return { ok: true } }
+  tick(MIN); asked.length = 0
+  await L.renewActive(ask2)
+  assert.deepEqual(asked.sort(), ['q', 'zcache'])
+})
+
+test('a carry-over asked twice (its answer lost, the request resent) is done once, and the lease kept', () => {
+  const { L } = setup()
+  assert.ok(L.claim({ resource: 'db', holder: session('web', 'sid-old-0123456789') }).ok)
+  const again = { resource: 'db', holder: session('web', 'sid-new-0123456789'), old_sid: 'sid-old-0123456789' }
+  assert.ok(L.rebind(again).ok)
+  assert.ok(L.rebind(again).ok, 'the second time: already done')
+  assert.equal(L.current('db')?.holder_sid, 'sid-new-0123456789')
+})
+
+test('a break or release meant for a lease that has just run out leaves alone the hold made for the next in line; a list shows that hold', () => {
+  const { L, told, sessions, tick } = setup()
+  sessions.set('w1', { token: 'w1', owner: 0, lastActive: 0 })
+  sessions.set('w2', { token: 'w2', owner: 0, lastActive: 0 })
+  assert.ok(L.claim({ resource: 'db', holder: session('alice'), ttl_ms: MIN }).ok)
+  L.claim({ resource: 'db', holder: session('w1'), notify: true })
+  L.claim({ resource: 'db', holder: session('w2'), notify: true })
+  tick(MIN + 5000)                                                     // alice's ran out; not swept yet
+  assert.deepEqual(L.breakLease({ resource: 'db', by: 'cli@a.test' }), { ok: true, broken: false }, 'the hold made just now was not what was meant')
+  assert.deepEqual(L.list().map(l => [l.holder, l.kind]), [['w1@a.test', 'reserved']], 'a list shows the hold, not alice\'s with no time left')
+  assert.equal(L.current('db')?.holder_name, 'w1')
+  assert.deepEqual(told.map(m => m.to), ['alice@a.test', 'w1@a.test'], 'alice told hers ran out, w1 that it\'s held for it; w2 hasn\'t been handed it')
+})
+
+test('a list made just as a lease runs out shows the hold for the next in line, not the lease with no time left', () => {
+  const { L, sessions, tick } = setup()
+  sessions.set('w1', { token: 'w1', owner: 0, lastActive: 0 })
+  assert.ok(L.claim({ resource: 'db', holder: session('alice'), ttl_ms: MIN }).ok)
+  L.claim({ resource: 'db', holder: session('w1'), notify: true })
+  tick(MIN + 5000)
+  assert.deepEqual(L.list().map(l => [l.holder, l.kind]), [['w1@a.test', 'reserved']])
 })

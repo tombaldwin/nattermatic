@@ -1041,7 +1041,7 @@ await run(async () => {
       assert.match(m.meta.team_link, /someone else's machine/)
       await cliAsync('h', 'to', '--from', 'hal', 'gus@g.test.gwen.link', 'hello back')
       await waitFor(() => gus.got.some(x => x.body === 'hello back' && x.meta.from === 'hal@h.test.hank.link'), 20_000, 'the answer')
-      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gil@g.test.gwen.link', 'not for gil'), /FAILED: refused by g\.test\.gwen\.link: not-granted/)
+      assert.match(await cliAsync('h', 'to', '--from', 'hal', 'gil@g.test.gwen.link', 'not for gil'), /FAILED: refused: g\.test\.gwen\.link doesn't let this network message gil there/)
 
       // j, the other machine of g's network, heard of the link from g: it uses it with nothing more
       await waitFor(async () => (await localOf('j').req('GET', '/local/links')).links.some(l => l.name === 'hank.link'), 20_000, 'j to hear of the link')
