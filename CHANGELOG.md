@@ -8,8 +8,10 @@
   two networks: any of your machines can use it, a machine you remove is cut off from it at once, and
   one you invite again is back on it with nothing more to do. Agents write to
   `<agent>@<machine>.bob.link`, but only to the agents each side allows (`--agent`, `natter grant` and
-  `natter revoke`; each grant has an end, 7 days unless you say). An agent that messages a link can
-  be answered by it for a day. Messages from a link are marked with its name and wake the agent as any
+  `natter revoke`; each grant has an end, 7 days unless you say). A link can also be let claim leases
+  on a resource of yours (`natter grant bob.link --lease testdb`): its agents claim, wait for and are
+  told about it as your own do, and revoking the grant ends its lease. An agent that messages a link
+  can be answered by it for a day. Messages from a link are marked with its name and wake the agent as any
   message does; agents answer them but check with you before doing anything else they ask. `natter
   links` shows them, and `natter unlink` ends one. Machines need DHT discovery on to use links. See
   docs/design/team-links.md.

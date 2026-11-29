@@ -86,18 +86,22 @@ more, or later). Machines need "dht": true in config.json to use links.`,
     flags: [
       ['--as <name>', 'what you call the other side (letters, digits and dashes)'],
       ['--agent <name>', 'an agent of yours they may message'],
+      ['--lease <resource>', 'a resource on this machine their agents may claim leases on'],
       ['--for <time>', 'how long that lasts: 30m, 12h, 7d, 2w (default 7d, at most 90d)'],
     ],
   },
   { name: 'links', summary: 'show this machine\'s team links and what each may do' },
   {
-    name: 'grant', args: '<link> <agent> [--for <time>]', summary: 'let a team link message one of your agents',
-    help: `Example: natter grant bob.link review --for 2w
-Until the time runs out (default 7d), agents on bob's machines may message review on this machine.
-When one of your agents messages a link, that link may answer that agent for a day, without this.`,
-    flags: [['--for <time>', '30m, 12h, 7d, 2w (default 7d, at most 90d)']],
+    name: 'grant', args: '<link> <agent> | --lease <resource> [--for <time>]', summary: 'let a team link message one of your agents, or claim a resource',
+    help: `Examples: natter grant bob.link review --for 2w
+          natter grant bob.link --lease testdb
+Until the time runs out (default 7d), agents on bob's machines may message review on this machine,
+or claim leases on testdb here (testdb@<this machine>.alice.link, as they see it), held and handed on
+as any lease. When one of your agents messages a link, that link may answer that agent for a day,
+without this.`,
+    flags: [['--for <time>', '30m, 12h, 7d, 2w (default 7d, at most 90d)'], ['--lease <resource>', 'a resource on this machine, not an agent']],
   },
-  { name: 'revoke', args: '<link> <agent>', summary: 'stop a team link messaging one of your agents (at once)' },
+  { name: 'revoke', args: '<link> <agent> | --lease <resource>', summary: 'stop a team link messaging an agent, or claiming a resource (at once)', flags: [['--lease <resource>', 'a resource: a lease the link holds on it ends now']] },
   { name: 'unlink', args: '<link>', summary: 'end a team link (the other side is told if it can be reached)' },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },

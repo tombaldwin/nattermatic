@@ -120,7 +120,8 @@ the same membership from the same records.
   key must prove the key of a current member of the linked network, by a copy of its member list
   kept up to date over the link, checked on every request, and it can use the link's routes only:
   it is never a member. The machine that delivers enforces the grants, so a link can message only
-  the agents it was allowed. Its messages are marked as from `<agent>@<machine>.<name>.link`, and
+  the agents it was allowed, and claim leases only on the resources it was allowed (never list or
+  break them); a revoke ends its lease. Its messages are marked as from `<agent>@<machine>.<name>.link`, and
   agents are told to answer them and check with their user before anything else. See
   docs/design/team-links.md.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the

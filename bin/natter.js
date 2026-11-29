@@ -13,7 +13,7 @@ const [first, ...rest] = process.argv.slice(2)
 const cmd = resolve(first)
 // Only these are flags; anything else (a message that happens to start with "--") is an argument,
 // and "--" ends the flags.
-const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'agent', 'for']
+const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'agent', 'for', 'lease']
 const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check']
 /** @type {Record<string, any>} */
 const flags = {}
@@ -178,12 +178,18 @@ async function main() {
       const forMs = flags.for ? parseFor(flags.for) : 0
       if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
       const local = await client()
-      const body = { name: flags.as, agents: flags.agent ? [flags.agent] : [], for_ms: forMs }
+      const body = { name: flags.as, agents: flags.agent ? [flags.agent] : [], resources: flags.lease ? [flags.lease] : [], for_ms: forMs }
       const done = (/** @type {any} */ r) => {
         console.log(`Linked with the network of ${r.host || 'that machine'}, now ${r.name} here. Check the other side shows these words: ${r.words}`)
-        const mine = (r.grants || []).map((/** @type {any} */ g) => g.agent)
+        const mine = (r.grants || []).filter((/** @type {any} */ g) => g.kind !== 'lease').map((/** @type {any} */ g) => g.agent)
+        const mineL = (r.grants || []).filter((/** @type {any} */ g) => g.kind === 'lease').map((/** @type {any} */ g) => g.agent)
         console.log(mine.length ? `Its agents may message ${mine.join(', ')} on this machine (natter grant / revoke to change).` : `Its agents may message none of yours yet: natter grant ${r.name} <agent>`)
-        if (r.theirs) console.log(r.theirs.length ? `Your agents may message ${r.theirs.map((/** @type {any} */ g) => g.address).join(', ')}.` : 'It lets your agents message none of its agents yet.')
+        if (mineL.length) console.log(`They may claim leases on ${mineL.join(', ')} here.`)
+        if (r.theirs) {
+          const m = r.theirs.filter((/** @type {any} */ g) => g.kind !== 'lease'), l = r.theirs.filter((/** @type {any} */ g) => g.kind === 'lease')
+          console.log(m.length ? `Your agents may message ${m.map((/** @type {any} */ g) => g.address).join(', ')}.` : 'It lets your agents message none of its agents yet.')
+          if (l.length) console.log(`Your agents may claim ${l.map((/** @type {any} */ g) => g.address).join(', ')}.`)
+        }
         console.log(`If the words don't match, end it now: natter unlink ${r.name}`)
       }
       if (pos.length) return done(await local.req('POST', '/local/link/join', { ...body, code: pos[0] }, '', 60_000))
@@ -198,19 +204,24 @@ async function main() {
       for (const l of links) {
         console.log(`${l.name}  (linked ${day(l.since)}${l.lastSeen ? `, last heard from here ${day(l.lastSeen)}` : ''}${l.lastError ? `; last try from here failed: ${l.lastError}` : ''})`)
         console.log(`  its machines: ${l.machines.join(', ') || '(not heard from yet)'}`)
-        console.log(`  may message: ${l.out.length ? l.out.map((/** @type {any} */ g) => `${g.agent}@${g.host} (until ${day(g.until)}${g.reply ? ', a reply' : ''})`).join(', ') : 'none of your agents'}`)
-        console.log(`  lets you message: ${l.in.length ? l.in.map((/** @type {any} */ g) => g.address).join(', ') : 'none of its agents'}`)
+        const of = (/** @type {any[]} */ gs, /** @type {string} */ kind) => gs.filter(g => (g.kind || 'message') === kind)
+        const mayM = of(l.out, 'message'), mayL = of(l.out, 'lease'), letsM = of(l.in, 'message'), letsL = of(l.in, 'lease')
+        console.log(`  may message: ${mayM.length ? mayM.map(g => `${g.agent}@${g.host} (until ${day(g.until)}${g.reply ? ', a reply' : ''})`).join(', ') : 'none of your agents'}`)
+        if (mayL.length) console.log(`  may claim: ${mayL.map(g => `${g.agent}@${g.host} (until ${day(g.until)})`).join(', ')}`)
+        console.log(`  lets you message: ${letsM.length ? letsM.map(g => g.address).join(', ') : 'none of its agents'}`)
+        if (letsL.length) console.log(`  lets you claim: ${letsL.map(g => g.address).join(', ')}`)
       }
       return
     }
     case 'grant': case 'revoke': {
       const { parseFor } = await import('../src/links.js')
-      if (pos.length !== 2) throw new Error(`usage: natter ${cmd} <link> <agent>${cmd === 'grant' ? ' [--for <time>]' : ''}`)
+      if (pos.length !== (flags.lease ? 1 : 2)) throw new Error(`usage: natter ${cmd} <link> <agent>${cmd === 'grant' ? ' [--for <time>]' : ''}, or natter ${cmd} <link> --lease <resource>`)
       const forMs = cmd === 'grant' && flags.for ? parseFor(flags.for) : 0
       if (forMs === null) throw new Error('--for: a time like 30m, 12h, 7d or 2w, at most 90d')
-      const r = await (await client()).req('POST', '/local/link/grant', { link: pos[0], agent: pos[1], for_ms: forMs, revoke: cmd === 'revoke' })
-      const g = r.grants.find((/** @type {any} */ x) => x.agent === pos[1].toLowerCase() && x.host === loadConfig().host)
-      return console.log(cmd === 'grant' ? `${r.name} may message ${pos[1]} here until ${new Date(g?.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer message ${pos[1]} here`)
+      const r = await (await client()).req('POST', '/local/link/grant', { link: pos[0], ...(flags.lease ? { resource: flags.lease } : { agent: pos[1] }), for_ms: forMs, revoke: cmd === 'revoke' })
+      const what = flags.lease ? `claim leases on ${r.what}` : `message ${r.what}`
+      const g = r.grants.find((/** @type {any} */ x) => x.agent === r.what && x.host === loadConfig().host && (x.kind === 'lease') === !!flags.lease)
+      return console.log(cmd === 'grant' ? `${r.name} may ${what} here until ${new Date(g?.until).toISOString().slice(0, 16).replace('T', ' ')}` : `${r.name} may no longer ${what} here${flags.lease ? ' (a lease it held there has ended)' : ''}`)
     }
     case 'unlink': {
       if (pos.length !== 1) throw new Error('usage: natter unlink <link>')
@@ -221,7 +232,7 @@ async function main() {
       const p = await (await client()).req('GET', '/local/peers')
       console.log(`${p.self} (this machine): ${p.local.join(', ') || '(no agents)'}`)
       for (const r of p.remote) console.log(`${r.host}: ${r.online ? (r.sessions.join(', ') || '(no agents)') : `offline${r.error ? ` — ${r.error}` : ''}`}`)
-      for (const l of p.links ?? []) console.log(`${l.host} (team link): you may message ${l.agents.join(', ') || 'none of its agents'}`)
+      for (const l of p.links ?? []) console.log(`${l.host} (team link): you may message ${l.agents.join(', ') || 'none of its agents'}${l.resources?.length ? `; claim ${l.resources.join(', ')}` : ''}`)
       return
     }
     case 'status':

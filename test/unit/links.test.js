@@ -232,3 +232,37 @@ test('links are kept, privately, across restarts', async () => {
   await assert.rejects(again.start({ name: 'carol' }), /needs the DHT/)
   await again.stop()
 })
+
+test('lease grants: a linked machine may claim only a resource it was allowed, held under its link address; letting go needs no grant', async () => {
+  const ra = ours()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-links-'))
+  /** @type {any[]} */
+  const asked = []
+  const dht = { listen: async () => async () => {}, keyPair: (/** @type {Buffer} */ s) => ({ publicKey: s }), dial: async () => { throw new Error('no DHT here') } }
+  const links = createLinks({
+    cfg: /** @type {any} */ ({ dir, identity: A, host: 'a.local', net: ra.net }), roster: ra, log: () => {}, dht: () => dht, taken: () => false,
+    deliverIn: () => 'queued', leaseIn: (from, d) => { asked.push({ from, d }); return { ok: true } }, sidsHolding: auth => auth === 'b2.bob.link' ? ['s1'] : [],
+  })
+  const { code } = await links.start({ name: 'bob', resources: ['testdb'] })
+  const ekm = crypto.randomBytes(32), { auth } = codeKeys(code), r = theirs(), id = crypto.randomBytes(16).toString('base64url')
+  const p = links.pairProof(sockOf(ekm), codeProof(auth, 'client', ekm))
+  assert.ok(p && links.pairIn(p, { v: 2, fp: B.fp, cert: B.cert, host: 'b.local', sig: proveAuth(B.key, 'client', ekm), net: r.net, records: r.records, id, side: sideOf(r.dk, id), sideN: 1, grants: [{ kind: 'lease', agent: 'cache', host: 'b.local', until: Date.now() + 3600_000 }] }))
+  const l = /** @type {any} */ (links.get(r.net))
+  assert.deepEqual(links.list()[0].out.map(g => [g.kind, g.agent, g.host]), [['lease', 'testdb', 'a.local']])
+  assert.deepEqual(links.list()[0].in.map(g => [g.kind, g.address]), [['lease', 'cache@b.bob.link']], 'what they let us claim, to show')
+  const ask = (/** @type {object} */ d) => links.handle(l, B2.fp, '/v1/link/lease', d)
+  assert.equal(ask({ op: 'claim', resource: 'testdb', name: 'hal', sid: 'x'.repeat(16) }).status, 200)
+  assert.equal(asked[0].from, 'b2.bob.link', 'held under the machine\'s link address')
+  assert.equal(ask({ op: 'claim', resource: 'otherdb' }).status, 403)
+  assert.equal(ask({ op: 'list' }).status, 403, 'nor anything but claiming, renewing, letting go and checking')
+  assert.equal(ask({ op: 'break', resource: 'testdb' }).status, 403, 'only people here break leases')
+  links.grant('bob.link', 'testdb', null, 'lease')
+  assert.equal(ask({ op: 'renew', resource: 'testdb' }).status, 403, 'revoked: no more renewals')
+  assert.equal(ask({ op: 'release', resource: 'testdb' }).status, 200, 'letting go needs no grant')
+  // which of our sessions holding leases there are still here: only those, for that machine
+  assert.deepEqual(/** @type {any} */ (links.handle(l, B2.fp, '/v1/link/sessions', {}).body).sids, ['s1'])
+  assert.equal(links.linkOfHolder('b2.bob.link'), 'bob.link')
+  assert.equal(links.linkOfHolder('b2.local'), null)
+  assert.throws(() => links.grant('bob.link', '@@', 0, 'lease'), /isn't a resource name/)
+  await links.stop()
+})

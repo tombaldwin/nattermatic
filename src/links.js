@@ -31,8 +31,10 @@
 // grants each way) goes from machine to machine with the usual hellos (see peers.js, linkSync); each
 // machine keeps its own copy of the other networks' member lists.
 //
-// Grants. What a link may do here is a list of grants: "may message <agent> on <machine>", each with
-// an end. `natter grant` and `natter revoke` change them; the machine that delivers checks every
+// Grants. What a link may do here is a list of grants: "may message <agent> on <machine>" and "may
+// claim lease <resource> on <machine>", each with an end. A linked machine's lease is kept by the
+// resource's machine as any other (leases.js), held by <agent>@<its machine>.<name>.link; notices about
+// it go back as messages from leases@, which the claim lets through (as a reply grant would). `natter grant` and `natter revoke` change them; the machine that delivers checks every
 // message, so a revoke takes effect as soon as that machine has heard of it. When an agent here
 // messages a link, that link may answer that agent for a day (a reply grant).
 //
@@ -47,7 +49,8 @@ import { fingerprint } from './cert.js'
 import { proveAuth, checkAuth, gateOk, sha256 } from './crypto.js'
 import { authedRequest, exporterOf, StreamAgent } from './tls.js'
 import { Roster, MAX_ROSTER_BYTES } from './roster.js'
-import { writeAtomic, errMsg, sanitizeName } from './config.js'
+import { writeAtomic, errMsg, sanitizeName, NODE_NAMES } from './config.js'
+import { parseResource } from './leases.js'
 
 export const LINK_SUFFIX = '.link'
 export const CODE_MS = 10 * 60_000                 // a code works this long
@@ -150,7 +153,7 @@ export function parseFor(s) {
  *   net: string, id: string, name: string, paired: string, pairedCert: string, at: number, updated: number, by: string, removed?: boolean,
  *   side: string, sideN: number,
  *   out: Record<string, Grant>,
- *   in: { list: { agent: string, host: string, until: number }[], updated: number },
+ *   in: { list: { kind: 'message' | 'lease', agent: string, host: string, until: number }[], updated: number },
  * }} Link
  *   net: the other network; id: the link's (both networks'); name: ours for it; paired: the fp of the
  *   machine of theirs it was made with (what <agent>@<name>.link reaches), and its certificate (so any
@@ -163,7 +166,16 @@ export function parseFor(s) {
 /** @param {any} g @param {number} t @returns {Grant | null} */
 const cleanGrant = (g, t) => Number.isSafeInteger(g?.until) && Number.isSafeInteger(g?.updated) && g.updated <= t + 86400_000
   ? { until: Math.min(Math.max(g.until, 0), t + MAX_GRANT_MS), updated: g.updated, ...(g.reply ? { reply: true } : {}) } : null
-const GRANT_KEY = /^[a-z0-9._-]{1,48}@[a-z0-9.-]{1,253}$/
+const GRANT_KEY = /^(?:[a-z0-9._-]{1,48}|lease:[a-z0-9._:/+-]{1,200})@[a-z0-9.-]{1,253}$/
+/** A grant's key: what it's for (an agent, or `lease:` and a resource) on one of our machines. @param {'message' | 'lease'} kind @param {string} what @param {string} host */
+const grantKey = (kind, what, host) => `${kind === 'lease' ? 'lease:' : ''}${what}@${host}`
+/** @param {string} k @returns {{ kind: 'message' | 'lease', agent: string, host: string }} agent: the agent, or the resource */
+function fromKey(k) {
+  const at = k.lastIndexOf('@'), what = k.slice(0, at)
+  return { kind: what.startsWith('lease:') ? 'lease' : 'message', agent: what.replace(/^lease:/, ''), host: k.slice(at + 1) }
+}
+/** A resource name as leases.js makes it, or null. @param {unknown} r */
+const resourceName = r => { try { return parseResource(String(r ?? '').split('@')[0], 'x.local').name } catch { return null } }
 
 /** A link as another machine of ours told it, or null if it isn't one. @param {any} l @param {number} t @returns {Link | null} */
 function cleanLink(l, t) {
@@ -174,7 +186,7 @@ function cleanLink(l, t) {
   const out = {}
   for (const [k, g] of Object.entries(l.out && typeof l.out === 'object' ? l.out : {}).slice(0, MAX_GRANTS)) { const c = cleanGrant(g, t); if (c && GRANT_KEY.test(k)) out[k] = c }
   const list = (Array.isArray(l.in?.list) ? l.in.list : []).slice(0, MAX_GRANTS).filter((/** @type {any} */ g) => typeof g?.agent === 'string' && typeof g.host === 'string' && Number.isSafeInteger(g.until))
-    .map((/** @type {any} */ g) => ({ agent: sanitizeName(g.agent), host: String(g.host).toLowerCase().slice(0, 253), until: g.until }))
+    .map((/** @type {any} */ g) => ({ kind: /** @type {'message' | 'lease'} */ (g.kind === 'lease' ? 'lease' : 'message'), agent: g.kind === 'lease' ? resourceName(g.agent) ?? 'x' : sanitizeName(g.agent), host: String(g.host).toLowerCase().slice(0, 253), until: g.until }))
   return {
     net: l.net, id: l.id, name: String(linkHost(l.name)).slice(0, -LINK_SUFFIX.length), paired: l.paired, pairedCert: l.pairedCert, at: Number(l.at) || 0,
     updated: Number(l.updated) || 0, by: String(l.by || ''), ...(l.removed ? { removed: true } : {}),
@@ -192,12 +204,16 @@ function cleanLink(l, t) {
  *   taken: (host: string) => boolean,
  *   deliverIn: (env: { id: string, from: string, to: string, body: string, sent_at: number, expires_at: number }) => 'live' | 'queued' | 'full' | 'expired' | null,
  *   changed?: () => void,
+ *   leaseIn?: (holderHost: string, d: Record<string, unknown>) => object,
+ *   sidsHolding?: (authority: string) => string[],
  * }} o
  *   roster: this network's; dht: the running DHT (dht.js), or null; taken: is this host already a name
  *   here?; deliverIn: store a message from a link for a session here (messages.js); changed: what we
- *   know about links changed (the next hellos carry it)
+ *   know about links changed (the next hellos carry it); leaseIn: a lease request from a linked machine,
+ *   held under its link address (lease-api.js remoteLease); sidsHolding: the sessions here, live, that
+ *   hold leases on that authority's resources (what it may ask, to know a holder has gone)
  */
-export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deliverIn, changed = () => {} }) {
+export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deliverIn, changed = () => {}, leaseIn = () => { throw httpErr(501, 'no leases here') }, sidsHolding = () => [] }) {
   const me = cfg.identity
   const file = path.join(cfg.dir, 'links.json')
   const copiesDir = path.join(cfg.dir, 'links')
@@ -338,8 +354,8 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     }
   }
 
-  /** @param {Link} l @returns {{ agent: string, host: string, until: number }[]} */
-  const grantsOut = l => Object.entries(l.out).filter(([, g]) => g.until > now()).map(([k, g]) => ({ agent: k.slice(0, k.indexOf('@')), host: k.slice(k.indexOf('@') + 1), until: g.until }))
+  /** @param {Link} l @returns {{ kind: 'message' | 'lease', agent: string, host: string, until: number }[]} */
+  const grantsOut = l => Object.entries(l.out).filter(([, g]) => g.until > now()).map(([k, g]) => ({ ...fromKey(k), until: g.until }))
   /** What we say in a link hello: our share, our member list's digest, our copy's of theirs, and what we allow. @param {Link} l */
   const helloBody = l => ({ side: ourSide(l), sideN: roster.dks.length, digest: roster.digest(), have: copyOf(l.net).digest(), grants: grantsOut(l) })
 
@@ -381,7 +397,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   }
 
   // ---- pairing ----
-  /** @type {Map<string, { auth: Buffer, name: string, agents: string[], forMs: number, close: () => Promise<void>, done: (r: object) => void, fail: (e: Error) => void, result: Promise<object> }>} code -> pairing under way here */
+  /** @type {Map<string, { auth: Buffer, name: string, agents: string[], resources: string[], forMs: number, close: () => Promise<void>, done: (r: object) => void, fail: (e: Error) => void, result: Promise<object> }>} code -> pairing under way here */
   const pending = new Map()
   /** End every pairing under way here (a wrong code, or stopping). @param {string} why */
   function endPending(why) {
@@ -399,16 +415,21 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   }
   /** @param {unknown} agents @returns {string[]} */
   const agentList = agents => (Array.isArray(agents) ? agents : agents ? [agents] : []).map(a => sanitizeName(a)).slice(0, 16)
-  /** Grants for agents on this machine. @param {string[]} agents @param {number} forMs @returns {Record<string, Grant>} */
-  const grantsFor = (agents, forMs) => Object.fromEntries(agents.map(a => [`${a}@${cfg.host}`, { until: now() + (forMs > 0 ? Math.min(forMs, MAX_GRANT_MS) : GRANT_MS), updated: now() }]))
+  /** @param {unknown} rs @returns {string[]} */
+  const resourceList = rs => (Array.isArray(rs) ? rs : rs ? [rs] : []).map(resourceName).filter(r => r !== null).slice(0, 16)
+  /** Grants for agents (messages) and resources (leases) on this machine. @param {string[]} agents @param {string[]} resources @param {number} forMs @returns {Record<string, Grant>} */
+  const grantsFor = (agents, resources, forMs) => {
+    const g = () => ({ until: now() + (forMs > 0 ? Math.min(forMs, MAX_GRANT_MS) : GRANT_MS), updated: now() })
+    return Object.fromEntries([...agents.map(a => [grantKey('message', a, cfg.host), g()]), ...resources.map(r => [grantKey('lease', r, cfg.host), g()])])
+  }
   const noDht = () => httpErr(409, 'linking needs the DHT, which is off on this machine: add "dht": true to config.json, then restart the node')
 
   /**
    * Start a pairing here: a code to read out, good for CODE_MS. `wait` resolves when the other side
    * comes with it.
-   * @param {{ name: unknown, agents?: unknown, forMs?: unknown }} o
+   * @param {{ name: unknown, agents?: unknown, resources?: unknown, forMs?: unknown }} o
    */
-  async function start({ name, agents, forMs }) {
+  async function start({ name, agents, resources, forMs }) {
     const d = dht()
     if (!d) throw noDht()
     const bare = checkName(name)
@@ -421,7 +442,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     const result = new Promise((res, rej) => { done = res; fail = rej })
     result.catch(() => {})
     const close = await d.listen(seed)
-    pending.set(code, { auth, name: bare, agents: agentList(agents), forMs: Number(forMs) || 0, close, done, fail, result })
+    pending.set(code, { auth, name: bare, agents: agentList(agents), resources: resourceList(resources), forMs: Number(forMs) || 0, close, done, fail, result })
     setTimeout(() => { const p = pending.get(code); if (p) { pending.delete(code); void p.close().catch(() => {}); p.fail(new Error('the code expired before the other side used it')) } }, CODE_MS).unref?.()
     return { code, until: now() + CODE_MS }
   }
@@ -493,7 +514,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
       p.fail(new Error(why ? `the other side didn't check out: ${why}` : old && live(old) ? `that network is already linked, as ${old.name}${LINK_SUFFIX}` : 'the other side sent a link we can\'t use'))
       return null
     }
-    const l = made({ net: d.net, id: d.id, name: p.name, paired: d.fp, pairedCert: String(d.cert), side: d.side, sideN: d.sideN, out: grantsFor(p.agents, p.forMs), theirs: d.grants, records: d.records })
+    const l = made({ net: d.net, id: d.id, name: p.name, paired: d.fp, pairedCert: String(d.cert), side: d.side, sideN: d.sideN, out: grantsFor(p.agents, p.resources, p.forMs), theirs: d.grants, records: d.records })
     const host = String(d.host || '').slice(0, 253)
     log(`linked with ${host || 'a machine'}'s network as ${l.name}${LINK_SUFFIX}`)
     p.done({ name: l.name + LINK_SUFFIX, host, words: confirmWords(p.auth, p.ekm), grants: grantsOut(l) })
@@ -502,9 +523,9 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
 
   /**
    * The other side of pairing: find the machine listening under `code`, prove we know it, check it does.
-   * @param {{ code: unknown, name: unknown, agents?: unknown, forMs?: unknown }} o
+   * @param {{ code: unknown, name: unknown, agents?: unknown, resources?: unknown, forMs?: unknown }} o
    */
-  async function join({ code: raw, name, agents, forMs }) {
+  async function join({ code: raw, name, agents, resources, forMs }) {
     const d = dht()
     if (!d) throw noDht()
     const code = normCode(raw)
@@ -512,8 +533,8 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     const bare = checkName(name)
     const { seed, auth } = codeKeys(code)
     const id = crypto.randomBytes(16).toString('base64url')
-    const out = grantsFor(agentList(agents), Number(forMs) || 0)
-    const offered = Object.entries(out).map(([k, g]) => ({ agent: k.slice(0, k.indexOf('@')), host: cfg.host, until: g.until }))
+    const out = grantsFor(agentList(agents), resourceList(resources), Number(forMs) || 0)
+    const offered = Object.entries(out).map(([k, g]) => ({ ...fromKey(k), until: g.until }))
     let stream
     try { stream = await d.dial(d.keyPair(seed).publicKey.toString('hex')) } catch (e) {
       throw httpErr(404, `nobody is waiting with that code (${errMsg(e)}): check it, or ask for a new one`)
@@ -569,6 +590,17 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
         return { status: 200, body: { side: ourSide(l), sideN: roster.dks.length, digest: mine, grants: grantsOut(l), need: d?.digest !== copyOf(l.net).digest(), ...(d?.have !== mine ? { records: roster.records } : {}) } }
       }
       case '/v1/link/deliver': return { status: 200, body: deliver(l, m.host, d?.messages) }
+      case '/v1/link/lease': {
+        // a claim, renewal or check needs a grant for that resource; letting go never does
+        const op = String(d?.op || ''), res = String(d?.resource || '')
+        if (!['claim', 'renew', 'release', 'rebind', 'check'].includes(op)) return { status: 403, body: { error: `a link may not ${op || 'do that'} here`, code: 'link-not-granted' } }
+        if (op !== 'release' && !((l.out[grantKey('lease', res, cfg.host)]?.until ?? 0) > now())) return { status: 403, body: { error: `${l.name}${LINK_SUFFIX} may not claim ${res} on ${cfg.host}`, code: 'link-not-granted' } }
+        try { return { status: 200, body: leaseIn(addrOf(l, m.host), d) } } catch (e) {
+          return { status: /** @type {any} */ (e)?.status || 500, body: { error: errMsg(e), ...(/** @type {any} */ (e)?.code ? { code: /** @type {any} */ (e).code } : {}) } }
+        }
+      }
+      // which of the sessions here that hold leases there are still here (so it can end a gone one's)
+      case '/v1/link/sessions': return { status: 200, body: { sids: sidsHolding(addrOf(l, m.host)) } }
       case '/v1/link/bye': {
         l.removed = true; l.updated = now(); l.by = me.fp
         save(); void listenAll()
@@ -612,7 +644,8 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   // ---- sending ----
   /** An agent here messaged a link: it may answer that agent for a while. @param {Link} l @param {string} agent */
   function noteOutgoing(l, agent) {
-    const k = `${agent}@${cfg.host}`, g = l.out[k], until = now() + REPLY_MS
+    if (NODE_NAMES.has(agent)) return              // the node's own (leases@): nothing answers it
+    const k = grantKey('message', agent, cfg.host), g = l.out[k], until = now() + REPLY_MS
     if (g && g.until > now() && (!g.reply || g.until >= until - 3600_000)) return     // granted already, or renewed within the hour
     l.out[k] = { until: Math.max(until, g?.until ?? 0), reply: !g || g.until <= now() || !!g.reply, updated: now() }
     save()
@@ -634,6 +667,36 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     return call(r.link, r.fp, '/v1/link/deliver', { messages: envs.map(e => ({ id: e.id, from: at(e.from), to: at(e.to), body: e.body, sent_at: e.sent_at, expires_at: e.expires_at })) })
   }
 
+  /**
+   * The name a linked machine's resources go by here, <machine>.<name>.link (whatever form `host`
+   * took), so leases, interest and notices are all kept under one. Learns their list first if need be.
+   * @param {string} host
+   */
+  async function canonical(host) {
+    let r = resolve(host)
+    if (r && !copyOf(r.link.net).members.size) { await greet(r.link).catch(() => {}); r = resolve(host) }
+    return r?.fp && r.host ? addrOf(r.link, r.host) : null
+  }
+  /**
+   * A lease request to a linked machine, about one of its resources (lease-api.js askAuthority). A
+   * claim lets that machine's notices through to the agent that claimed (they come from leases@ there).
+   * @param {string} host @param {Record<string, unknown>} body
+   */
+  async function lease(host, body) {
+    const r = resolve(host)
+    if (!r?.fp) throw httpErr(404, `${host} isn't a machine of a link of this network's`)
+    if (typeof body.name === 'string' && body.name && body.op !== 'release') noteOutgoing(r.link, sanitizeName(body.name))
+    return call(r.link, r.fp, '/v1/link/lease', body, 5000)
+  }
+  /** The sessions of ours holding leases on a linked machine's resources that are still here, as it asks. @param {string} host */
+  async function sessionsOf(host) {
+    const r = resolve(host)
+    if (!r?.fp) throw new Error(`${host} isn't a machine of a link of this network's`)
+    return call(r.link, r.fp, '/v1/link/sessions', {}, 3000)
+  }
+  /** Did link `host` (a holder's address) end up holding resource leases here we should end? The link name of an address. @param {string} holderHost */
+  const linkOfHolder = holderHost => holderHost.endsWith(LINK_SUFFIX) ? holderHost.slice(0, -LINK_SUFFIX.length).split('.').pop() + LINK_SUFFIX : null
+
   // ---- people's commands ----
   /** @param {unknown} host */
   function byName(host) {
@@ -643,19 +706,22 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     return l
   }
   /**
-   * Allow or stop a link messaging an agent on this machine. @param {unknown} host @param {unknown} agent
-   * @param {number | null} forMs null: revoke
+   * Allow or stop a link messaging an agent on this machine, or claiming leases on one of its resources.
+   * @param {unknown} host @param {unknown} what an agent, or a resource @param {number | null} forMs null: revoke
+   * @param {'message' | 'lease'} [kind]
    */
-  function grant(host, agent, forMs) {
+  function grant(host, what, forMs, kind = 'message') {
     const l = byName(host)
-    const a = sanitizeName(agent), k = `${a}@${cfg.host}`
+    const a = kind === 'lease' ? resourceName(what) : sanitizeName(what)
+    if (!a) throw httpErr(400, `"${String(what)}" isn't a resource name`)
+    const k = grantKey(kind, a, cfg.host)
     if (forMs === null) {
-      if (!((l.out[k]?.until ?? 0) > now())) throw httpErr(404, `${l.name}${LINK_SUFFIX} may not message ${a} here anyway`)
+      if (!((l.out[k]?.until ?? 0) > now())) throw httpErr(404, `${l.name}${LINK_SUFFIX} may not ${kind === 'lease' ? 'claim' : 'message'} ${a} here anyway`)
       l.out[k] = { until: 0, updated: now() }
     } else l.out[k] = { until: now() + Math.min(forMs || GRANT_MS, MAX_GRANT_MS), updated: now() }
     save()
     void greet(l).catch(() => {})
-    return { name: l.name + LINK_SUFFIX, grants: grantsOut(l) }
+    return { name: l.name + LINK_SUFFIX, what: a, grants: grantsOut(l) }
   }
   /** End a link, for every machine here; the other network is told if it can be reached. @param {unknown} host */
   async function remove(host) {
@@ -708,6 +774,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
 
   return {
     start, wait, join, pairProof, pairIn, gate, handle, send, grant, remove, listenAll, greetAll, merge, digest,
+    canonical, lease, sessionsOf, linkOfHolder,
     /** @param {string} net */
     get: (/** @type {string} */ net) => links.get(net),
     has: (/** @type {string} */ host) => !!resolve(host),
@@ -727,7 +794,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     list: () => [...links.values()].filter(live).map(l => ({
       name: l.name + LINK_SUFFIX, net: l.net, since: l.at, lastSeen: health.get(l.net)?.lastSeen || null, lastError: health.get(l.net)?.lastError || null,
       machines: [...copyOf(l.net).members.values()].map(m => addrOf(l, m.host)),
-      out: grantsOut(l).map(g => ({ ...g, reply: !!l.out[`${g.agent}@${g.host}`]?.reply })),
+      out: grantsOut(l).map(g => ({ ...g, reply: !!l.out[grantKey(g.kind, g.agent, g.host)]?.reply })),
       in: l.in.list.filter(g => g.until > now()).map(g => ({ ...g, address: `${g.agent}@${addrOf(l, g.host)}` })),
     })),
     async stop() {

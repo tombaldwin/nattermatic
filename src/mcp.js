@@ -484,7 +484,7 @@ function formatPeers(p, me) {
   for (const r of p.remote) lines.push(`${r.host}: ${r.online ? (r.sessions.join(', ') || '(no agents connected)') : `offline — messages will be held until it returns${r.error ? ` (${r.error})` : ''}`}`)
   if (!p.remote.length) lines.push('(no other machines found yet)')
   // team links: someone else's machine; what it lets agents here message
-  for (const l of p.links ?? []) lines.push(`${l.host} (a team link: someone else's machine): you may message ${l.agents.length ? l.agents.join(', ') : 'none of its agents yet'}`)
+  for (const l of p.links ?? []) lines.push(`${l.host} (a team link: someone else's network): you may message ${l.agents.length ? l.agents.join(', ') : 'none of its agents yet'}${l.resources?.length ? `, and claim ${l.resources.join(', ')}` : ''}`)
   lines.push('', 'Address agents as name@host.')
   return lines.join('\n')
 }

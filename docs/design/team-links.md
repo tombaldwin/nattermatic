@@ -94,16 +94,33 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
 
 ## Grants
 
-- **Kinds:** one so far, *may message `<agent>` on `<machine>`*, each with an end (default 7 days, at
-  most 90). `natter grant` gives one for an agent on the machine where you run it.
-  - Leases come next: across networks they need lease notices and the authority's session checks to
-    travel over links.
+- **Kinds:** *may message `<agent>` on `<machine>`*, and *may claim lease `<resource>` on `<machine>`*,
+  each with an end (default 7 days, at most 90). `natter grant bob.link review` and
+  `natter grant bob.link --lease testdb` give one for an agent or a resource on the machine where you
+  run it; `natter link` takes `--agent` and `--lease` too.
 - **Enforced by the machine that delivers**, which checks every message. So a revoke takes effect
   there as soon as that machine has heard of it: at once if it is that machine's own agent.
   - The other network is told what it may do, only to show it.
 - **Reply grants:** when an agent here messages a link, that link may answer that agent for a day.
 - **Limits:** 60 messages a minute per link to each machine, the usual message size limits, and up to
   64 links per network.
+
+## Leases across a link
+
+- **The resource's machine keeps its leases**, as always (leases.js): one authority, no consensus. A
+  linked machine asks over the link (`/v1/link/lease`): claim, renew, release, carry over to a new
+  session, or check. A claim, renewal or check needs a lease grant for that resource; letting go never
+  does. Listing a machine's leases and breaking one are not open to links.
+- **The holder is `<agent>@<machine>.<name>.link`**, the address the machine goes by here, so limits,
+  waiting in line and being held for the next work as for a member's agent.
+- **Notices go back as messages from `leases@`.** A claim through a link lets that machine's messages
+  through to the agent that claimed, as a reply grant does, and the claimer's node writes the notice in
+  its own words, as for a member's, only if a session there claimed or waited for that resource.
+- **A holder that has gone:** the authority asks the holder's machine over the link
+  (`/v1/link/sessions`) which of its sessions holding leases there are still there: the ids of those
+  only, never its other sessions.
+- **A revoke ends a lease the link holds on the resource** (its holder is told), and no renewal is
+  taken after it.
 
 ## Supervised
 
@@ -143,7 +160,6 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
 
 ## Not yet
 
-- The lease grant.
 - Company vouching.
 - A PAKE for the code: as magic-wormhole uses, it would remove even offline guessing by whoever holds
   a code's key.

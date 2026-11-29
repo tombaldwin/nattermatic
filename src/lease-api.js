@@ -17,17 +17,25 @@ import { httpErr, PeerAnswered } from './errors.js'
  *   call: (host: string, method: 'GET' | 'POST', p: string, obj?: object, o?: { timeout?: number }) => Promise<any>,
  *   version: (h: string) => string | null | undefined,
  *   ownedBy: (pids: number[], cwd?: string | null) => [string, { lastActive: number }] | undefined,
- * }} o contested: is this member name two machines' (see peers.js)? Nothing is asked under it then.
+ *   links?: { has: (h: string) => boolean, canonical: (h: string) => Promise<string | null>, lease: (h: string, body: Record<string, unknown>) => Promise<any> },
+ * }} o links: team links (links.js): a resource on a linked machine is asked over the link, if a
+ *   grant there allows it; contested: is this member name two machines' (see peers.js)? Nothing is asked under it then.
  *   nameOf: the member name a name is, or stands for (a member has answered under it: its Tailscale
  *   name, say), see peers.js
  */
-export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMember, contested = () => null, nameOf = h => h, routeFor, call, version, ownedBy }) {
+export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMember, contested = () => null, nameOf = h => h, routeFor, call, version, ownedBy, links }) {
   /**
    * The member name of the machine a resource names, or throw. The same route as for messages, so a
    * name two machines claim is no one's here either (see contested in peers.js).
    * @param {string} h
    */
   async function authorityFor(h) {
+    // a team link's machine: by the one name it goes by here
+    if (links?.has(h)) {
+      const c = await links.canonical(h)
+      if (!c) throw httpErr(404, `${h} isn't a machine of that link that this machine knows (natter links shows them)`)
+      return c
+    }
     const r = await routeFor(h).catch(() => null)     // this machine's and members' names answer at once
     if (r === 'self') return cfg.host
     if (r && member(r)) return r
@@ -49,7 +57,15 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     // a name that became two machines' after a lease was taken there (renewals ask by the name kept)
     if (contested(auth)) throw httpErr(409, notMember(auth))
     let r
-    try { r = await call(auth, 'POST', '/v1/lease', body, { timeout: 5000 }) } catch (e) {
+    if (links?.has(auth)) {
+      try { r = await links.lease(auth, body) } catch (e) {
+        const st = /** @type {any} */ (e)?.status, code = /** @type {any} */ (e)?.code
+        if (st === 403 && code === 'link-not-granted') throw httpErr(403, `${auth} doesn't let this network ${body.op === 'claim' || body.op === 'check' ? 'claim' : 'renew'} ${body.resource}: its owner can allow it (natter grant <link> --lease ${body.resource})`)
+        if (st === 429 && code === LIMIT_CODE) throw httpErr(429, `${auth} refused: this machine's agents already hold as many leases there as it allows`)
+        if (st) throw httpErr(502, `${auth} refused (${st})`)
+        throw httpErr(503, `${auth} can't be reached, so its resources can't be claimed or released now (${errMsg(e)})`)
+      }
+    } else try { r = await call(auth, 'POST', '/v1/lease', body, { timeout: 5000 }) } catch (e) {
       if (e instanceof PeerAnswered && e.peerStatus === 404) {
         const v = version(auth)
         throw httpErr(501, `${auth} runs ${v ? `nattermatic ${v}` : 'an older nattermatic'}, which doesn't have leases: it needs upgrading first`)

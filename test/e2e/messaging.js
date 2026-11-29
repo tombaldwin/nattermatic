@@ -1050,6 +1050,23 @@ await run(async () => {
       await cliAsync('h', 'to', '--from', 'hal', 'jo@j.test.gwen.link', 'hi jo')        // jo messaged first: it may be answered
       await waitFor(() => jo.got.some(x => x.body === 'hi jo'), 20_000, 'the answer to j')
 
+      // leases: h lets g's network claim testdb on h; anything else on h it may not
+      assert.match(await cliAsync('h', 'grant', 'gwen.link', '--lease', 'testdb'), /may claim leases on testdb here/)
+      await sleep(500)
+      const got = await gus.call('claim', { resource: 'testdb@h.test.hank.link', note: 'migrations' })
+      assert.match(got, /claimed|you hold|Claimed/i)
+      assert.match(await gus.call('claim', { resource: 'otherdb@h.test.hank.link', note: 'x' }), /doesn't let this network claim otherdb/)
+      assert.match(await cliAsync('h', 'lease', 'list'), /testdb@h\.test.*gus@g\.test\.gwen\.link/s, 'held by g\'s agent, under its link address')
+      // jo, on j, waits for it; when gus lets go, jo hears, in its own node's words, and it's held for jo
+      assert.match(await jo.call('claim', { resource: 'testdb@h.test.hank.link', note: 'tests', notify: true }), /gus@g\.test\.gwen\.link/)
+      assert.match(await gus.call('release', { resource: 'testdb@h.test.hank.link' }), /Released/)
+      await waitFor(() => jo.got.some(x => /testdb@h\.test\.hank\.link is free now/.test(x.body) && x.meta.from === 'leases@j.test'), 20_000, 'jo told it\'s free')
+      assert.match(await jo.call('claim', { resource: 'testdb@h.test.hank.link', note: 'tests' }), /claimed|you hold|Claimed/i)
+      // revoking the grant ends the lease, and its holder hears
+      assert.match(await cliAsync('h', 'revoke', 'gwen.link', '--lease', 'testdb'), /may no longer claim leases on testdb here/)
+      await waitFor(() => jo.got.some(x => /your lease on testdb@h\.test\.hank\.link has ended/.test(x.body)), 20_000, 'jo told its lease ended')
+      assert.match(await jo.call('claim', { resource: 'testdb@h.test.hank.link', note: 'again' }), /doesn't let this network claim testdb/)
+
       // g removes j: j is cut off from the link at once, and g still reaches h
       assert.match(await cliAsync('g', 'remove', 'j.test'), /removed j\.test/)
       await sleep(1500)

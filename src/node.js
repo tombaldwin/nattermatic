@@ -174,7 +174,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const member = host => { const m = roster.byHost.get(host); return m && m.fp !== me.fp ? m : undefined }
   const leases = createLeases({
     db, host: () => cfg.host, dir: cfg.dir, sessions, log,
-    call: (h, m, p, o, opts) => call(h, /** @type {'GET'|'POST'} */ (m), p, /** @type {object | undefined} */ (o), opts),
+    // a holder on a team link's machine: whether its session is still there is asked over the link
+    call: (h, m, p, o, opts) => links.has(h) && p === '/v1/sessions' ? links.sessionsOf(h) : call(h, /** @type {'GET'|'POST'} */ (m), p, /** @type {object | undefined} */ (o), opts),
     // a notice from this machine's node, leases@ here: to a session here it's this node's own words, and
     // wakes the session; to another machine it's a message like any other (queued while it's off, with
     // copies), from which its node writes the notice (see leases.js inbound)
@@ -251,6 +252,12 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     cfg, roster, now, log, dht: () => dht,
     taken: h => isSelf(h) || roster.byHost.has(h),
     deliverIn: u => messages.acceptLinked(u),
+    // a linked machine's lease on a resource here: kept as any other, held under its link address
+    leaseIn: (from, d) => remoteLease(from, d),
+    sidsHolding: authority => {
+      const live = new Set([...sessions.values()].map(s => sessionId(s.token)))
+      return leases.heldRows().filter(h => h.authority === authority && live.has(h.sid)).map(h => h.sid)
+    },
     // what we know about links changed: our other machines hear of it with a hello round, soon
     changed: () => { clearTimeout(linksHello); linksHello = setTimeout(() => void helloAll(), 1000); linksHello.unref?.() },
   })
@@ -294,6 +301,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     call: (h, m, p, o, opts) => call(h, m, p, o, opts),
     version: h => peerRow(h)?.version,
     ownedBy: hub.ownedBy,
+    links,
   })
 
   const rosterStatus = () => {
@@ -308,7 +316,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       } catch (e) { return { host: h, online: false, sessions: [], error: /** @type {any} */ (e).reason || errMsg(e) } }
     }))
     // team links: the agents each lets agents here message (what it told us; it decides)
-    const linked = links.list().map(l => ({ host: l.name, agents: l.in.map(g => g.address), since: l.since }))
+    const linked = links.list().map(l => ({ host: l.name, agents: l.in.filter(g => g.kind === 'message').map(g => g.address), resources: l.in.filter(g => g.kind === 'lease').map(g => g.address), since: l.since }))
     return { self: cfg.host, local: [...sessions.keys()], remote, ...(linked.length ? { links: linked } : {}) }
   }
 
@@ -609,15 +617,23 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         return reply(res, 200, await localPeers())
       // ---- team links (links.js): people's own commands, never an agent tool ----
       case 'POST /local/link':
-        return reply(res, 200, await links.start({ name: d.name, agents: d.agents, forMs: d.for_ms }))
+        return reply(res, 200, await links.start({ name: d.name, agents: d.agents, resources: d.resources, forMs: d.for_ms }))
       case 'GET /local/link/wait':
         return reply(res, 200, await links.wait(u.searchParams.get('code')))
       case 'POST /local/link/join':
-        return reply(res, 200, await links.join({ code: d.code, name: d.name, agents: d.agents, forMs: d.for_ms }))
+        return reply(res, 200, await links.join({ code: d.code, name: d.name, agents: d.agents, resources: d.resources, forMs: d.for_ms }))
       case 'GET /local/links':
         return reply(res, 200, { links: links.list() })
-      case 'POST /local/link/grant':
-        return reply(res, 200, links.grant(d.link, d.agent, d.revoke ? null : Number(d.for_ms) || 0))
+      case 'POST /local/link/grant': {
+        const kind = d.resource ? 'lease' : 'message'
+        const r = links.grant(d.link, kind === 'lease' ? d.resource : d.agent, d.revoke ? null : Number(d.for_ms) || 0, kind)
+        // a lease grant revoked: a lease that link holds on the resource ends now (its holder is told)
+        if (d.revoke && kind === 'lease') {
+          const row = leases.current(r.what)
+          if (row && row.kind !== 'reserved' && links.linkOfHolder(row.holder_host) === r.name) leases.breakLease({ resource: r.what, by: `cli@${cfg.host}` })
+        }
+        return reply(res, 200, r)
+      }
       case 'POST /local/link/remove':
         return reply(res, 200, await links.remove(d.link))
       case 'GET /local/history': {

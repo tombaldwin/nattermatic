@@ -261,9 +261,15 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     if (!had && full(cfg.host, to.name)) return 'full'
     /** @type {Envelope} */
     const e = { ...u, body, sig: signEnvelope(me.key, { ...u, body }) }
-    if (!store(e, cfg.host, to.name, 'inbox', 'queued')) return null
+    // a notice from leases@ a linked machine about a lease a session here claimed or waits for there:
+    // written by this node, in its own words, as for a member's (accept)
+    let fromHost = '', fromName = ''
+    try { const f = parseAddr(u.from, ''); fromHost = f.host; fromName = f.name } catch {}
+    const own = !had && fromName === 'leases' ? leaseNotice(fromHost, to.name, body) : null
+    if (!store(e, cfg.host, to.name, own ? 'notice' : 'inbox', own ? 'delivered' : 'queued')) return null
     if (had) return 'queued'                       // sent again (its answer was lost): already here
     q.claim.run(cfg.host, to.name, now(), e.id)
+    if (own) { ownMessage('leases', to.name, own); q.noticed.run(now(), e.id) }
     const live = hub.awake(to.name)
     pump(to.name)
     return live ? 'live' : 'queued'
