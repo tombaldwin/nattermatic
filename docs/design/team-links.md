@@ -88,8 +88,8 @@ From then on, alice's agents write to `helper@bob.link`, and bob's to `review@al
 - **Stored as from `<agent>@<name>.link`.** `<name>` is the local name chosen at linking (a petname),
   so the agent sees whose message it is. Neither side can choose the address its messages arrive
   under.
-- **Never wakes an idle session.** A message from a link is offered to a session that is running,
-  but `natter wake` and Codex's wake ignore it (sessions.js).
+- **Wakes the agent, as any message does.** A link whose messages waited for someone to look would be
+  little use; what keeps it safe is what the agent is told, below, and what the link may send at all.
 - **The agent is told to answer only, and to check with its user before anything else**, whatever
   `natter autonomy` says for home, unless that setting is `ask`. The adapter says this in the
   channel's meta and in the inbox listing, outside the message, where no sender can write (mcp.js).

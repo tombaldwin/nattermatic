@@ -86,3 +86,17 @@ test('a name in use: the same session reconnecting keeps it, anyone else gets an
   assert.equal(hub.wait(/** @type {any} */ (fakeRes()), [99], null), false, 'no session for these processes')
   hub.closeAll()
 })
+
+test('a message from a team link wakes a waiting session, as any message does', () => {
+  // a row from <agent>@<name>.link (links.js)
+  const msgRow = { id: 'l1', to: 'api', from_addr: 'hal@bob.link', to_addr: 'api@desk.local', body: 'hi', sent_at: 1 }
+  const q = /** @type {any} */ ({ inboxQueued: { all: () => [{ id: 'l1' }] } })
+  const hub2 = createSessions({ q, msgRow: () => msgRow, tx: fn => fn(), now: Date.now, safe: fn => fn(), host: () => 'desk.local' })
+  const s2 = fakeRes(), w2 = fakeRes()
+  hub2.connect(/** @type {any} */ (s2), { want: 'api', token: 't', live: false, owner: 43, cwd: '/w' }, () => {})
+  hub2.wait(/** @type {any} */ (w2), [43], null)
+  hub2.pump('api')
+  assert.equal(s2.events.find(e => e.event === 'message')?.data.from, 'hal@bob.link')
+  assert.deepEqual(w2.events.map(e => e.event), ['wake'])
+  hub2.closeAll()
+})

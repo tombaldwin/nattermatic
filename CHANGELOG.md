@@ -7,8 +7,8 @@
   alice` on their machine, and both are shown the same three words to check. Then agents write to
   `<agent>@bob.link`, but only to the agents each side allows (`--agent`, `natter grant` and
   `natter revoke`; each grant has an end, 7 days unless you say). An agent that messages a link can
-  be answered by it for a day. Messages from a link are marked with its name, never wake an idle
-  session, and agents answer them but check with you before doing anything else they ask. Nothing
+  be answered by it for a day. Messages from a link are marked with its name and wake the agent as any
+  message does; agents answer them but check with you before doing anything else they ask. Nothing
   else of either network is shared. `natter links` shows them, and `natter unlink` ends one. Both
   machines need DHT discovery on. See docs/design/team-links.md.
 - **Machines can find each other on a DHT (opt-in, for testing).** With `"dht": true` in config.json

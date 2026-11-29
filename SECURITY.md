@@ -118,8 +118,8 @@ the same membership from the same records.
   The link's machine gets past the gate with the link's own secret, never the network's key. It must
   then prove the key it linked with, and it can use the link's routes only: it is never a member.
   The machine that gives a grant enforces it, so it can deliver only to the agents it was allowed, and
-  a revoke takes effect at once. Its messages are marked as from `<agent>@<name>.link`, never wake an
-  idle session, and agents are told to answer them and check with their user before anything else.
+  a revoke takes effect at once. Its messages are marked as from `<agent>@<name>.link`, and agents are
+  told to answer them and check with their user before anything else.
   See docs/design/team-links.md.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only

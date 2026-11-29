@@ -27,7 +27,7 @@
 // decides nothing there.
 //
 // Supervised. A message from a link is stored as from <agent>@<name>.link: the agent sees whose it is.
-// It is never a reason to wake an idle session (sessions.js), and the agent is told to answer it only,
+// It wakes an idle session like any message (else a link would be no use), and the agent is told to answer it only,
 // and check with its user before doing anything else it asks, or more carefully still if its user
 // chose so (mcp.js).
 import fs from 'node:fs'
