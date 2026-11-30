@@ -297,7 +297,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       log(`${host} joined the network (key ${shortFp(fp)})`)
     }
     invites.use(d.token)
-    setImmediate(helloAll)
+    setImmediate(peers.tellAll)
     return { net: roster.net, records: roster.records, peers: shareablePeers(), host: cfg.host }
   }
 
@@ -545,7 +545,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`removed ${m.host} (key ${shortFp(m.fp)}) from the network`)
         discovery?.announce()
-        setImmediate(helloAll)
+        setImmediate(peers.tellAll)
         return reply(res, 200, { removed: m.host })
       }
       case 'POST /local/compact': {
@@ -566,7 +566,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         roster.save()
         log(`compacted the member list: ${before} bytes to ${rosterStatus().bytes}`)
         discovery?.announce()
-        setImmediate(helloAll)
+        setImmediate(peers.tellAll)
         return reply(res, 200, { members: list, offline, before, ...rosterStatus() })
       }
       case 'POST /local/shutdown':

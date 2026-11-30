@@ -378,9 +378,15 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   }
   /** A hello round begun after this is called: what every machine knows now. */
   const freshRound = async () => { await helloing; await helloAll() }
+  /**
+   * Tell everyone about a change just made here (an add, a removal, a compaction). Not helloAll: a
+   * round already under way has greeted some machines before the change, and they would hear of it
+   * only by gossip. Changes made during one round share the next.
+   */
+  const tellAll = () => { void freshRound() }
 
   return {
-    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, hello, helloAll, freshRound,
+    call, identify, resolveName, probe, notePeer, learnPeers, shareablePeers, greeted, hello, helloAll, freshRound, tellAll,
     knownPeers, nameOf, notMember, contested, contestedNames, settle, reachedAt: (/** @type {string} */ h) => reachedAt.get(h),
   }
 }

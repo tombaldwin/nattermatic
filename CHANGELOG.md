@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A change made while a machine is greeting the others gets a greeting round of its own.** Adding,
+  removing or compacting started a round only if none was under way; otherwise the change joined the
+  round in progress, and machines greeted before it heard only by gossip, a minute or so later. Now
+  each change starts a round once the one under way has finished (changes made meanwhile share it).
 - **Agents waiting for a lease are served in turn.** When a lease ended, everyone waiting for it was
   told at once, and they all claimed it again together: one won, and with many waiters some never
   did. Now only the agent that has waited longest is told, and the resource is held for it for a
