@@ -42,13 +42,18 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   - that its certificate's key is a member of the network it names, by that network's own records,
     checked as our own are.
 - **Both people are shown three words** from the exporter, to compare.
+- **Made on both sides or neither:** the machine with the code answers, but makes the link only once
+  the other has checked the answer, made the link, and said so on the same connection
+  (`/v1/link/pair-confirm`). If that never arrives, the code's side reports that nothing was linked.
+- **A pairing proved by a code replaces a link still live with that network** (one side may have lost
+  the other's goodbye, or the answer to a pairing): what was kept under the old link's name ends with it.
 - **Fail closed:**
   - One wrong proof ends every pairing under way: an attacker gets one guess.
   - A code works once.
   - Pairing is answered only on connections to the code's own DHT key, by a server that answers
     nothing else, so no other connection can end a pairing; and nothing is read until the proof (a
-    header) has checked out. The code's listener closes once the answer has gone (closing it sooner
-    would cut a connection paired through a relay).
+    header) has checked out. The code's listener closes once the other side has confirmed and hung up
+    (closing it sooner would cut a connection paired through a relay), or after 30 s.
   - A `natter link` given up on (Ctrl-C) ends its pairing: the code stops working and the name is free.
   - Linking is refused while the member list has a record that can't be shown in link form yet.
 
@@ -70,6 +75,10 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   - prove, on that connection, the machine key of a current member of the linked network;
   - after that, use `/v1/link/*` only. It is never past the home gate, and never a member.
 - **Membership is checked on every request**, so a removal we've heard of cuts a machine off at once.
+- **A link signature is taken only once checked**, after the record it's on has been, by its signer's
+  key: a member passing a record on can't attach one that doesn't verify (which would otherwise
+  block the honest one, and leave that record out of what links are sent). A record with no key never
+  carries one.
 - **A machine we don't know yet** (one just added on their side, or one that came back with a new
   key) gets `link-unknown-member`. It then sends its network's records, which prove themselves, and
   tries again.
@@ -105,14 +114,31 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   greetings between your machines, whenever two machines' digests differ (worked out in one order,
   whatever order things were learnt in), and a change asks for a greeting round within a second.
 - **How changes merge:** newer wins, field by field. Name and pairing go by when they last changed.
-  Their key hash goes by when that key came in. Each grant goes by when it was given or revoked.
-- **Ending a link** leaves a record for 30 days, so every machine of yours hears of it, and revokes
-  every grant it had. A link made again with the same network has a new id: the newer replaces the
-  older whole, so the old grants don't come back.
+  Their key hash goes by when that key came in, except that a machine with a copy of their list uses
+  its copy's (checked) and passes that on as newer: after concurrent removals there, the key that
+  counts isn't always the latest. Each grant goes by when it was given or revoked, kept as given
+  (never clamped to a machine's clock, so two machines whose clocks differ still agree).
+- **Only a change made here starts a greeting round:** one learnt from another of your machines goes
+  on with the usual rounds, or every change would cost a round from every machine.
+- **Ending a link** ends it on this machine at once, then tells the other network (the first of its
+  machines that answers: the one you paired with may have gone). It leaves a record for 30 days, so
+  every machine of yours hears of it, and revokes every grant it had. A link made again with the same
+  network has a new id: the newer replaces the older whole, so the old grants don't come back.
+- **What's kept under a link's name goes with the link**, on every machine as it hears: when it ends
+  (or is replaced), the leases its agents hold here are broken (the next in line is told), its agents
+  stop waiting, what your sessions hold or wait for on its machines is forgotten, and messages waiting
+  to go to it fail. When it's renamed, all of that moves to the new name. So none of it ever goes to
+  another link that later takes the name.
 - **Two links with one name** (made on two machines of yours before they heard of each other): the one
   made first keeps it, and the other becomes `<name>-2`, the same on every machine.
-- **Their member list:** each of your machines keeps its own copy, and fetches it from the machine
-  you paired with the first time it needs it.
+- **Their member list:** each of your machines keeps its own copy, and fetches it the first time it
+  needs it, from any of their machines that answers. A message for a machine of theirs not in the copy
+  fetches it again (at most once a minute) before it's refused; while no copy can be had, it waits
+  and is tried again, rather than failing.
+- **`<agent>@<name>.link`** reaches the machine you paired with while it's theirs; once it isn't
+  (removed, or reinstalled), the machine of theirs that joined first.
+- **links.json says which network it's for:** a machine that joins another network (or starts a new
+  one) loses its links and copies with the rest of the old network's state.
 
 ## Grants
 
@@ -125,7 +151,11 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   - The other network is told what it may do, only to show it.
 - **Reply grants:** when an agent here messages a link, that link may answer that agent for a day.
 - **Limits:** 60 messages a minute per link to each machine, the usual message size limits, up to
-  64 links per network, and 256 grants per link (revoked and ended ones are kept 30 days, to spread).
+  64 links per network, and 256 grants in force per link (revoked and ended ones are kept 30 days, to
+  spread, and never push out one in force). A linked machine's answer is capped per request (a few
+  KiB to 2 MiB) and each request to it, connection included, has one deadline, however slowly it
+  answers. It may hold at most 32 connections through the DHT to one of your machines, and when they
+  are nearly all taken, a link's give way before your own machines'.
 - **What a link answers is kept to codes:** a refusal says `not-granted`, `expired` and so on, and the
   words shown to the sender are written by its own node. What it says it allows us is shown only for
   machines on its list. Nothing it writes reaches an agent as nattermatic's words.
@@ -147,7 +177,12 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
   (`/v1/link/sessions`) which of its sessions holding leases there are still there: the ids of those
   only, never its other sessions.
 - **A revoke ends a lease the link holds on the resource** (its holder is told), and no renewal is
-  taken after it.
+  taken after it. A lease grant that has run out can still be revoked, to end such a lease.
+- **A lease request crosses once:** on a kept connection that goes quiet after it was written, it
+  fails rather than being sent again on a new one (a claim, release or break sent twice isn't the
+  same as once).
+- **Holders on their machines are shown by the names they go by here** (`<agent>@<machine>.<name>.link`);
+  one not of their network is marked as named there.
 
 ## Supervised
 
@@ -156,7 +191,8 @@ From then on alice's agents write to `helper@bobs-desk.bob.link`: agent `helper`
 - **The agent is told to answer only, and to check with its user before anything else**, whatever
   `natter autonomy` says for home, unless that setting is `ask`. The adapter says this in the
   channel's meta and in the inbox listing, outside the message, where no sender can write (mcp.js).
-- **It wakes the agent as any message does.** Messages that waited until someone looked would make a
+- **It wakes the agent as any message does,** and the wake prompt says how many of the new messages
+  come from a link, with the link rule for those. Messages that waited until someone looked would make a
   link little use. What keeps link messages safe is what the agent is told, and which agents a link
   may message at all.
 - **No agent tool changes links.** Linking, granting, revoking and unlinking are people's commands

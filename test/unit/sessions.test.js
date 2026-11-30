@@ -98,5 +98,6 @@ test('a message from a team link wakes a waiting session, as any message does', 
   hub2.pump('api')
   assert.equal(s2.events.find(e => e.event === 'message')?.data.from, 'hal@bob.link')
   assert.deepEqual(w2.events.map(e => e.event), ['wake'])
+  assert.equal(w2.events[0].data.links, 1, 'and the wake says it\'s from a link, so the prompt gives the link rule')
   hub2.closeAll()
 })

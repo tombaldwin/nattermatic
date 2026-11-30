@@ -173,6 +173,8 @@ async function main() {
     }
     case 'link': {
       const { parseFor } = await import('../src/links.js')
+      // (a code read out may be typed as four words: 482 amber lantern quiet)
+      if (pos.length === 4) pos.splice(0, 4, pos.join('-'))
       if (pos.length > 1) throw new Error('usage: natter link [<code>] --as <name> [--agent <name>] [--for <time>]')
       if (!flags.as) throw new Error('a link needs a name for the other side: --as <name> (their agents become <agent>@<name>.link)')
       const forMs = flags.for ? parseFor(flags.for) : 0
@@ -192,8 +194,9 @@ async function main() {
         }
         console.log(`If the words don't match, end it now: natter unlink ${r.name}`)
       }
-      if (pos.length) return done(await local.req('POST', '/local/link/join', { ...body, code: pos[0] }, '', 60_000))
-      const r = await local.req('POST', '/local/link', body)
+      // both wait on the DHT: finding the other machine (directly or through a relay), or starting to listen
+      if (pos.length) return done(await local.req('POST', '/local/link/join', { ...body, code: pos[0] }, '', 120_000))
+      const r = await local.req('POST', '/local/link', body, '', 90_000)
       console.log(`Read this code to the other person (it works once, for 10 minutes):\n\n    ${r.code}\n\nOn their machine they run:  natter link ${r.code} --as <their name for you>\nWaiting for them...`)
       return done(await local.req('GET', '/local/link/wait', undefined, `?code=${encodeURIComponent(r.code)}`, 11 * 60_000))
     }

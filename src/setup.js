@@ -295,6 +295,9 @@ function restoreCert(roster) {
  */
 function leaveNetwork() {
   fs.rmSync(path.join(homeDir(), 'invite.key'), { force: true })
+  // the old network's team links, and its copies of their member lists: the new network has none of them
+  fs.rmSync(path.join(homeDir(), 'links.json'), { force: true })
+  fs.rmSync(path.join(homeDir(), 'links'), { recursive: true, force: true })
   // agentlink.db: the database of a machine set up as agentlink, which the node renames when it next starts
   for (const name of ['nattermatic.db', 'agentlink.db']) clearDb(path.join(homeDir(), name))
 }

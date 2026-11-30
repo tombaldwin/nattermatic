@@ -112,7 +112,7 @@ export async function runAdapter(cfg, { name, poll = false, channel } = {}) {
         method: 'notifications/claude/channel',
         params: {
           content: frameBody(m.body),
-          meta: { from: m.from, to: m.to, msg_id: m.id, sent_at: new Date(m.sent_at).toISOString(), ...userAsks(m.from) },
+          meta: { from: m.from, to: m.to, msg_id: m.id, sent_at: isoOrEmpty(m.sent_at), ...userAsks(m.from) },
         },
       })
     } catch (e) {
@@ -488,3 +488,6 @@ function formatPeers(p, me) {
   lines.push('', 'Address agents as name@host.')
   return lines.join('\n')
 }
+
+/** A time as ISO text, or '' if it isn't one a Date can show (so one bad message can't stop every push). @param {unknown} t */
+const isoOrEmpty = t => { const d = new Date(Number(t)); return Number.isNaN(d.getTime()) ? '' : d.toISOString() }

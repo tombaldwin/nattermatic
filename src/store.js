@@ -99,6 +99,8 @@ export function queries(db) {
     // handed over: the text has no more use here, and shouldn't sit on a holder until the message expires
     forwarded: db.prepare(`UPDATE messages SET state='forwarded', body='', updated_at=? WHERE id=? AND ${from('forwarded')}`),
     // only a message still to hand over: another path may have handed it over meanwhile
+    pendingLink: db.prepare(`SELECT id, to_host, to_name FROM messages WHERE state='pending' AND to_host LIKE '%.link'`),
+    readdress: db.prepare(`UPDATE messages SET to_host=?, to_addr=? WHERE id=?`),
     failed: db.prepare(`UPDATE messages SET state='failed', last_error=?, updated_at=? WHERE id=? AND ${from('failed')}`),
     retry: db.prepare(`UPDATE messages SET attempts=attempts+1, next_attempt=?, last_error=?, updated_at=? WHERE id=? AND state='pending'`),
     replicated: db.prepare(`UPDATE messages SET replicated=1 WHERE id=?`),

@@ -117,9 +117,12 @@ the same membership from the same records.
   with its machine key, and shows it's a member of the network it names, by that network's own
   signed records. A wrong code ends every pairing under way (pairing is answered only on the code's
   own DHT key), a code works once and lasts 10 minutes, and both people are shown the same three words
-  to compare. A linked network is sent your member list in link form: every record signed as at home,
+  to compare. The machine with the code makes the link only once the other has confirmed it made it
+  too, on the same connection. A linked network is sent your member list in link form: every record signed as at home,
   but with each discovery key replaced by a one-way hash of it, so it never learns a key that opens
-  your gates, beacons or DHT records. Each network's share of the link's key comes from that hash of
+  your gates, beacons or DHT records. Each record that carries a key has a second signature, by its
+  signer, over that form; a node keeps one only once it has checked it, so a member passing records
+  on can't spoil what links are sent. Each network's share of the link's key comes from that hash of
   its newest key, worked out by the other side from its checked copy of the list, never taken on a
   machine's word; so a removal on either side brings a new key the removed machine can't work out,
   signed by the machine that made the removal. A connection under a link's
@@ -128,7 +131,8 @@ the same membership from the same records.
   it is never a member. The machine that delivers enforces the grants, so a link can message only
   the agents it was allowed, and claim leases only on the resources it was allowed (never list or
   break them); a revoke ends its lease. Its messages are marked as from `<agent>@<machine>.<name>.link`, and
-  agents are told to answer them and check with their user before anything else. Nothing a linked
+  agents are told to answer them and check with their user before anything else (when one wakes
+  an agent too). Nothing a linked
   machine writes reaches an agent as nattermatic's own words: its answers are kept to status codes, and
   what it says it allows us is shown only for machines on its list. A `.link` name is never looked up
   in DNS. See

@@ -252,11 +252,14 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
    * @returns {'live' | 'queued' | 'full' | 'expired' | null}
    */
   function acceptLinked(u) {
+    // the bounds accept() puts on a member's times (shape): anything else can't be stored and read back
+    if (!Number.isSafeInteger(u.sent_at) || !Number.isSafeInteger(u.expires_at) || u.sent_at < 0 ||
+      u.expires_at - now() > MAX_TTL_MS + CLOCK_SLACK_MS || u.sent_at - now() > MAX_TTL_MS) return null
     if (u.expires_at <= now()) return 'expired'
-    if (Buffer.byteLength(u.body) > MAX_MSG) return null
     let to
     try { to = parseAddr(u.to, cfg.host) } catch { return null }
     const body = /** @type {any} */ (u.body).toWellFormed().replaceAll('\0', '\uFFFD')
+    if (Buffer.byteLength(body) > MAX_MSG) return null      // (each NUL became three bytes)
     const had = msgRow(u.id)
     if (!had && full(cfg.host, to.name)) return 'full'
     /** @type {Envelope} */
@@ -427,7 +430,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
   async function deliver(host, rows) {
     if (links?.has(host)) return handOverLink(host, rows)
     // for a link that has ended (never looked up as a name: .link is a public domain)
-    if (host.endsWith('.link') && !member(host)) {
+    if (host.endsWith('.link') && !member(host) && !isSelf(host)) {
       tx(() => { for (const r of rows) q.failed.run(`${host} isn't a team link of this network's any more`, now(), r.id) })
       return
     }
@@ -524,7 +527,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     let to
     try { to = parseAddr(d.to, cfg.host) } catch (e) { throw httpErr(400, `bad recipient "${d.to}": ${errMsg(e)}`) }
     if (links?.has(to.host)) return linkSend(fromName, to, body, d)
-    if (to.host.endsWith('.link') && !member(to.host)) throw httpErr(404, `${to.host} isn't a link of this machine's (natter links shows them; natter link makes one)`)
+    if (to.host.endsWith('.link') && !member(to.host) && !isSelf(to.host)) throw httpErr(404, `${to.host} isn't a link of this machine's (natter links shows them; natter link makes one)`)
     // address it to the machine's member name if we can tell (e.g. desk.tailnet.ts.net -> desk.local)
     if (!isSelf(to.host) && !member(to.host)) {
       const r = await routeFor(to.host).catch(() => null)
@@ -618,20 +621,20 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     const e = { ...u, sig: signEnvelope(me.key, u) }
     inFlight.add(e.id)
     q.insert.run(e.id, e.from, e.to, to.host, to.name, e.body, e.sent_at, e.expires_at, e.sig, 'outbox', 'pending', now() + IN_FLIGHT_MS, now())
-    let err = ''
-    try {
-      /** @type {NodeJS.Timeout | undefined} */
-      let wait
-      const res = await Promise.race([
-        links.send(to.host, [e]),
-        new Promise((_, reject) => { wait = setTimeout(() => reject(new Error('no answer yet')), SEND_WAIT_MS) }),
-      ]).finally(() => clearTimeout(wait))
-      linkAnswered(to.host, [e], /** @type {any} */ (res))
-    } catch (x) {
-      err = errMsg(x)
-      if (/** @type {any} */ (x)?.status === 404) { q.failed.run(err, now(), e.id); inFlight.delete(e.id); throw httpErr(404, `not sent: ${err}`) }
-      q.retry.run(now() + backoff(0), err, now(), e.id)
-    } finally { inFlight.delete(e.id) }
+    let err = '', gone = false
+    // the send goes on after we stop waiting for it, and settles the message itself: it stays in flight
+    // till then, so the forwarding loop doesn't send it again meanwhile (and use up the link's allowance)
+    /** @type {Promise<string>} '' sent, else why not */
+    const settled = links.send(to.host, [e]).then(res => { linkAnswered(to.host, [e], res); return '' }, x => {
+      const why = errMsg(x)
+      if (/** @type {any} */ (x)?.status === 404) { q.failed.run(why, now(), e.id); gone = true }
+      else q.retry.run(now() + backoff(0), why, now(), e.id)
+      return why
+    }).finally(() => inFlight.delete(e.id))
+    /** @type {NodeJS.Timeout | undefined} */
+    let wait
+    err = await Promise.race([settled, new Promise(res => { wait = setTimeout(() => res('no answer yet'), SEND_WAIT_MS) })]).finally(() => clearTimeout(wait))
+    if (gone) throw httpErr(404, `not sent: ${err}`)
     const r = msgRow(e.id)
     if (!r) throw httpErr(500, 'message vanished from the store')
     const status = r.state === 'forwarded' ? `delivered to ${to.host}, a team link: ${to.name} there will get it`
@@ -643,5 +646,21 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
   /** @param {string} to */
   const fullError = to => httpErr(429, `not sent: too many messages are waiting for ${to}, or this machine's message store is full. Try again once they've been read`)
 
-  return { envOf, removedHost, full, accept, acceptLinked, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
+  /**
+   * A team link ended, or was renamed (links.js): `isLink` matches the host names it gave. Messages
+   * waiting to go to it fail if it ended, and follow it to its new name if renamed, so they never go
+   * to another link that takes the old name.
+   * @param {(h: string) => boolean} isLink @param {((h: string) => string) | null} to
+   */
+  function linkChanged(isLink, to) {
+    const rows = /** @type {{ id: string, to_host: string, to_name: string }[]} */ (q.pendingLink.all()).filter(r => isLink(r.to_host))
+    tx(() => {
+      for (const r of rows) {
+        if (to) q.readdress.run(to(r.to_host), `${r.to_name}@${to(r.to_host)}`, r.id)
+        else q.failed.run(`${r.to_host} isn't a team link of this network's any more`, now(), r.id)
+      }
+    })
+  }
+
+  return { envOf, removedHost, full, accept, acceptLinked, linkChanged, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
 }

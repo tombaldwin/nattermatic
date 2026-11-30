@@ -277,6 +277,8 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
   const missing = new Map()
   /** @type {Map<string, number>} authority -> when it last couldn't be reached */
   const unreachable = new Map()
+  /** @type {Map<string, number>} "<authority> <resource>" -> when asking about that lease was last refused */
+  const refused = new Map()
 
   // ---------------- the authority: leases on this machine's resources ----------------
 
@@ -543,6 +545,33 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     marks()
     return r.changes > 0
   }
+  /**
+   * A team link ended, or was renamed (links.js): `isLink` matches the host names it gave (<machine>.<name>.link
+   * and <name>.link). Ended (`to` null): leases its agents hold here are broken (the next in line is
+   * told), its agents stop waiting, and what sessions here hold or wait for on its machines is
+   * forgotten (nothing can renew it now). Renamed: all of that is kept under its new names, so it
+   * never follows the old name to another link.
+   * @param {(h: string) => boolean} isLink @param {((h: string) => string) | null} to
+   */
+  function linkChanged(isLink, to) {
+    const rows = /** @type {LeaseRow[]} */ (q.all.all()).filter(r => isLink(r.holder_host))
+    const waits = /** @type {{ resource: string, host: string, name: string }[]} */ (db.prepare(`SELECT resource, host, name FROM lease_waiters`).all()).filter(w => isLink(w.host))
+    const held = heldRows().filter(h => isLink(h.authority))
+    const interest = /** @type {{ authority: string, resource: string, name: string }[]} */ (db.prepare(`SELECT authority, resource, name FROM lease_interest`).all()).filter(i => isLink(i.authority))
+    if (to) {
+      for (const r of rows) db.prepare(`UPDATE leases SET holder_host=? WHERE resource=? AND id=?`).run(to(r.holder_host), r.resource, r.id)
+      for (const w of waits) db.prepare(`UPDATE OR REPLACE lease_waiters SET host=? WHERE resource=? AND host=? AND name=?`).run(to(w.host), w.resource, w.host, w.name)
+      for (const h of held) db.prepare(`UPDATE OR REPLACE held SET authority=? WHERE authority=? AND resource=?`).run(to(h.authority), h.authority, h.resource)
+      for (const i of interest) db.prepare(`UPDATE OR REPLACE lease_interest SET authority=? WHERE authority=? AND resource=? AND name=?`).run(to(i.authority), i.authority, i.resource, i.name)
+      return
+    }
+    for (const w of waits) q.unwaitOne.run(w.resource, w.host, w.name)
+    for (const r of rows) end(r, 'broken', { by: `cli@${host()}`, tellHolder: false })
+    for (const h of held) forget(h.authority, h.resource)
+    for (const i of interest) db.prepare(`DELETE FROM lease_interest WHERE authority=? AND resource=? AND name=?`).run(i.authority, i.resource, i.name)
+    if (rows.length || held.length) log(`a team link ended: ${rows.length} lease${rows.length === 1 ? '' : 's'} its agents held here broken, ${held.length} held on its machines forgotten`)
+  }
+
   /** @param {string} authority @param {string} resource @param {string} sid @param {number} ttl @param {string} name the holder's name now (it may have changed on a reconnect) */
   function noteRenewed(authority, resource, sid, ttl, name) { q.renewed.run(now(), ttl, authority, resource, sid); noteInterest(authority, resource, name) }
   const heldRows = () => /** @type {HeldRow[]} */ (q.held.all())
@@ -571,29 +600,46 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
    */
   async function renewActive(ask) {
     const bySid = new Map([...sessions].map(([name, s]) => [sessionId(s.token), { name, s }]))
-    for (const h0 of heldRows()) {
+    // one machine at a time each, but all machines at once: one slow to answer (a linked network's,
+    // say) mustn't hold up the renewals of leases elsewhere until they run out
+    /** @type {Map<string, HeldRow[]>} */
+    const byAuthority = new Map()
+    for (const h of heldRows()) byAuthority.set(h.authority, [...(byAuthority.get(h.authority) ?? []), h])
+    await Promise.all([...byAuthority.values()].map(rows => renewSome(rows, bySid, ask)))
+  }
+
+  /**
+   * renewActive, for one authority's leases.
+   * @param {HeldRow[]} rows @param {Map<string, { name: string, s: any }>} bySid
+   * @param {(authority: string, body: Record<string, unknown>) => Promise<any>} ask
+   */
+  async function renewSome(rows, bySid, ask) {
+    for (const h0 of rows) {
       // read again: it may have been released while an earlier renewal waited
       const h = /** @type {HeldRow | undefined} */ (q.heldOne.get(h0.authority, h0.resource))
       if (!h || h.sid !== h0.sid) continue
-      // after a failed try, wait before asking that machine again: never so long a short lease runs out
-      const waiting = now() - (unreachable.get(h.authority) ?? 0) < Math.min(RETRY_MS, h.ttl_ms / 6)
+      // after a failed try, wait before asking again: that machine, if it couldn't be reached; this
+      // lease, if it was refused. Never so long a short lease runs out
+      const tried = Math.max(unreachable.get(h.authority) ?? 0, refused.get(refusedKey(h)) ?? 0)
+      const waiting = now() - tried < Math.min(RETRY_MS, h.ttl_ms / 6)
       const found = h.kind === 'session' ? bySid.get(h.sid) : null
       if (!found) {
+        // gone longer than its ttl: it has run out there
+        if (now() - h.renewed_at > h.ttl_ms) { forget(h.authority, h.resource, h.sid); continue }
         // its session restarted under the same name, and carrying it over failed then: try again
         const again = h.kind === 'session' ? sessions.get(h.name) : null
-        if (again && !waiting) { await rebindRow(h, h.name, sessionId(again.token), ask); continue }
-        if (now() - h.renewed_at > h.ttl_ms) forget(h.authority, h.resource, h.sid)
+        if (again && !waiting) await rebindRow(h, h.name, sessionId(again.token), ask)
         continue
       }
       if (!(found.s.lastActive > h.renewed_at) || now() - h.renewed_at < h.ttl_ms / 3 || waiting) continue
       try {
         const r = await ask(h.authority, { op: 'renew', resource: h.resource, name: found.name, sid: h.sid, kind: 'session', ttl_ms: h.ttl_ms })
-        unreachable.delete(h.authority)
+        unreachable.delete(h.authority); refused.delete(refusedKey(h))
         if (r?.ok) noteRenewed(h.authority, h.resource, h.sid, h.ttl_ms, found.name)
         else forget(h.authority, h.resource, h.sid)
       } catch (e) {
         if (unaskable(h, e, 'renew')) continue
-        if (unreached(e)) unreachable.set(h.authority, now())
+        noteFailed(h, e)
         log(`could not renew the lease on ${h.resource}@${h.authority}: ${/** @type {any} */ (e)?.message || e}`)
       }
     }
@@ -616,6 +662,18 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
 
   /** Did asking fail because the authority couldn't be reached (so its other leases wait a while too)? @param {unknown} e */
   const unreached = e => { const st = /** @type {any} */ (e)?.status; return st === undefined || st === 503 }
+  /** @param {HeldRow} h */
+  const refusedKey = h => `${h.authority} ${h.resource}`
+  /**
+   * A renewal or carry-over failed: the authority's other leases wait a while too if it couldn't be
+   * reached; if it answered (a refusal), only this one does.
+   * @param {HeldRow} h @param {unknown} e
+   */
+  function noteFailed(h, e) {
+    if (unreached(e)) { unreachable.set(h.authority, now()); return }
+    refused.set(refusedKey(h), now())
+    if (refused.size > 1000) for (const k of [...refused.keys()].slice(0, 500)) refused.delete(k)
+  }
 
   /**
    * A session connected with a new id under a name whose earlier session held leases and has gone:
@@ -641,7 +699,7 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
   async function rebindRow(h, name, sid, ask) {
     try {
       const r = await ask(h.authority, { op: 'rebind', resource: h.resource, name, sid, kind: 'session', old_sid: h.sid })
-      unreachable.delete(h.authority)
+      unreachable.delete(h.authority); refused.delete(refusedKey(h))
       if (r?.ok) {
         q.unholdBy.run(h.authority, h.resource, h.sid)
         q.hold.run(h.authority, h.resource, name, sid, 'session', h.ttl_ms, h.renewed_at)
@@ -651,7 +709,7 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
       } else forget(h.authority, h.resource, h.sid)
     } catch (e) {
       if (unaskable(h, e, 'carry over')) return
-      if (unreached(e)) unreachable.set(h.authority, now())
+      noteFailed(h, e)
       log(`could not carry over the lease on ${h.resource}@${h.authority}: ${/** @type {any} */ (e)?.message || e}`)
     }
   }
@@ -669,7 +727,7 @@ export function createLeases({ db, host, dir, sessions, call, tell: send, log, n
     } catch {}
   }
 
-  return { db, migrate, claim, renew, rebind, release, breakLease, list, current, view, sweep, noteHeld, noteRenewed, noteInterest, inbound, forget, heldRows, renewActive, carryOver, marks }
+  return { db, migrate, claim, renew, rebind, release, breakLease, list, current, view, sweep, noteHeld, noteRenewed, noteInterest, inbound, forget, heldRows, renewActive, carryOver, marks, linkChanged }
 }
 
 /** @param {unknown} v @param {number} dflt @param {number} lo @param {number} hi */

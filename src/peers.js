@@ -7,6 +7,7 @@ import { authedRequest, PinError, GateError, ProtoError, StartingError, MAX_BODY
 import { PeerAnswered, TimeoutError } from './errors.js'
 import { normHost, validAddr, errMsg, netHint, VERSION } from './config.js'
 import { recId, sha256 } from './crypto.js'
+import { DHT_CONNECT_MS } from './dht.js'
 
 const MAX_REPLY = 1 << 20              // a reply to anything but a hello: only a hello carries a roster
 const PROBE_RETRY_MS = 10 * 60_000     // don't re-probe an address that just failed verification
@@ -72,14 +73,20 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
   /** Take in what a member's hello or reply says about team links. @param {string} host @param {any} d */
   function linksFrom(host, d) {
     if (!linkSync || typeof d?.links_digest !== 'string') return
-    if (Array.isArray(d.links)) linkSync.merge(d.links)
+    // (what we couldn't take in, a full disk say, comes again with the next hello: this one still counts)
+    if (Array.isArray(d.links)) try { linkSync.merge(d.links) } catch (e) { log(`could not take in what ${host} knows about team links: ${errMsg(e)}`); return }
     linksSeen.set(host, d.links_digest)
   }
-  /** Our addresses for `host`, unless it has them already (sent in the last hour, unchanged). @param {string} host */
-  function peersFor(host) {
+  /**
+   * Our addresses for `host`, unless it has them already (sent in the last hour, unchanged). `mark`:
+   * note them as sent (a hello of ours, unmarked again if it fails). A reply isn't marked: it may never
+   * arrive, and we wouldn't know.
+   * @param {string} host @param {boolean} [mark]
+   */
+  function peersFor(host, mark = true) {
     const peers = shareablePeers(), of = sha256(JSON.stringify(peers)), last = peersSent.get(host)
     if (last && last.of === of && now() - last.at < PEERS_REFRESH_MS) return undefined
-    peersSent.set(host, { of, at: now() })
+    if (mark) peersSent.set(host, { of, at: now() })
     return peers
   }
   /**
@@ -102,7 +109,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     if (typeof d?.digest !== 'string') return { ...base, peers: shareablePeers(), records: roster.records }
     const digest = roster.digest()
     if (d.digest === digest) inStep.set(host, roster.ids)
-    return { ...base, peers: peersFor(host), digest, ...(d.digest === digest ? {} : { records: roster.records }) }
+    return { ...base, peers: peersFor(host, false), digest, ...(d.digest === digest ? {} : { records: roster.records }) }
   }
   /**
    * The records we hold that `theirs` (a member's whole roster) lacks, or holds without the link-form
@@ -236,7 +243,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const routes = via === 'dht' ? (key ? [key] : []) : key ? (viaDht.has(host) ? [key, ''] : ['', key]) : ['']
     if (!routes.length) throw new Error(`${host}: no DHT key for it`)
     // a second route gets time of its own: a dead address's timeout mustn't use it all up
-    const until = Date.now() + (deadline ?? routes.length * (3 * timeout + max / MIN_RATE))
+    const until = Date.now() + (deadline ?? routes.length * (3 * timeout + max / MIN_RATE) + (key ? DHT_CONNECT_MS : 0))
     for (let i = 0; ; i++) {
       const dht = routes[i] || undefined
       const req = { host, fp: m.fp, publicKey: m.publicKey, target, method, path: p, body, timeout, max, until, probe: !!addr, dht }
@@ -277,7 +284,8 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     const connect = dht && dial ? () => dial(dht) : undefined
     try {
       // a connection through the DHT is kept for the next request to this machine under this key (tls.js)
-      const r = await authedRequest({ addr: target, connect, reuse: connect ? `dht:${dht}` : undefined, method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
+      // a lease request is never sent twice (see once in tls.js): claiming, releasing or breaking again isn't the same
+      const r = await authedRequest({ addr: target, connect, reuse: connect ? `dht:${dht}` : undefined, connectTimeout: connect ? DHT_CONNECT_MS : undefined, once: path === '/v1/lease', method, path, body, headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept: new Map([[fp, publicKey]]), dks: roster.tagDks(now()), timeout: Math.min(timeout, deadline), deadline }, max)
       if (stats?.on) stats.add('out', path, Buffer.byteLength(body), Buffer.byteLength(r.text))
       if (stats?.on && connect && r.reused) stats.add('out', 'dht/reused', 0, 0)
       if (!probe) noteReach(host, null)
@@ -406,7 +414,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
 
   /** @type {Map<string, Set<string>>} member -> addresses other members have told us about */
   const heard = new Map()
-  /** @type {Map<string, { addrs: string[], pub: string, at: number }>} member -> the addresses and DHT key its own DHT record gave, and when we found it */
+  /** @type {Map<string, { addrs: string[], pub: string, at: number, recAt?: number }>} member -> the addresses and DHT key its own DHT record gave, and when we found it */
   const published = new Map()
   const PUBLISHED_FOR_MS = 2 * 3600_000
   /** @type {Set<string>} members last reached through the DHT, not TCP: tried that way first (see call) */
@@ -460,12 +468,16 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
    * Member `host`'s own DHT record gave these addresses (see dht.js; its signature is checked). Still
    * only hints: kept for when its address stops answering, and, if it isn't reachable now, tried in
    * turn until one proves it holds the key.
-   * @param {string} host @param {string[]} addrs
+   * A record older than the one taken already (last hour's, left by a node that stopped uncleanly) is
+   * ignored: its key no longer answers.
+   * @param {string} host @param {string[]} addrs @param {string} [pub] @param {number} [recAt] when the record says it was made
    */
-  async function learnPublished(host, addrs, pub = '') {
+  async function learnPublished(host, addrs, pub = '', recAt = 0) {
     if (isSelf(host) || !member(host)) return
+    const had = published.get(host)
+    if (had && recAt < (had.recAt ?? 0) && now() - had.at < PUBLISHED_FOR_MS) return
     const list = addrs.filter(validAddr).slice(0, 4)
-    published.set(host, { addrs: list, pub, at: now() })
+    published.set(host, { addrs: list, pub, at: now(), recAt })
     if (reach.get(host) === '' || list.includes(peerRow(host)?.addr ?? '')) return   // reached already where it is
     if (!cfg.routes[host]) for (const addr of list) {
       await probe(host, addr, { refresh: false })

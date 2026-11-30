@@ -59,12 +59,17 @@ beacon's).
 ## When
 
 - **Announce**: at start, every 10 minutes (HyperDHT forgets announcements after 20), when the epoch,
-  the discovery key or the published addresses change, and at once on a removal or compaction. When the
-  topic changes, the old announcement is withdrawn and the old record overwritten with a byte, so after
+  the discovery key or the published addresses change, and at once on a removal or compaction (if an
+  announce is under way then, another follows as soon as it's done, and the servers under the old key
+  close at once rather than waiting for it). A machine with no IP address to publish (only names in
+  `dhtAddrs`) still publishes its record, for connections through the DHT, and says so once. A record's
+  sequence number never goes back, even if the clock does. When the topic changes, the old announcement is withdrawn and the old record overwritten with a byte, so after
   a removal nothing is left under a topic the removed machine can work out.
 - **Look up** (under the newest key and up to three older ones still in grace): at start (again after 5 and 20 s while members are missing: machines started together
   announce at about the same time), every 10 minutes, and when a hello finds a member unreachable: no
-  more than once a minute, backing off to every 10 minutes while lookups find nothing new.
+  more than once a minute, backing off to every 10 minutes while lookups find nothing new. Of a
+  member's records, the newest counts: last hour's, left behind by a node that stopped uncleanly, is
+  ignored once this hour's has been seen.
 - **Stop**: a clean shutdown withdraws the announcement (waiting up to 2 s for it).
 
 ## What's published
@@ -76,8 +81,9 @@ the DHT instead (stage 1b, below).
 
 ## Config
 
-`dht` (bool, default false; `NATTERMATIC_DHT=1`), `dhtBootstrap` (list of `host:port`; default
-HyperDHT's public bootstrap nodes; `NATTERMATIC_DHT_BOOTSTRAP`), `dhtAddrs` (list of `ip:port`).
+`dht` (bool, default false; `NATTERMATIC_DHT=1`, or `true`, `yes`, `on`), `dhtBootstrap` (list of
+`host:port`; default HyperDHT's public bootstrap nodes; `NATTERMATIC_DHT_BOOTSTRAP`; if it's given and
+none of it can be used, an IPv6 address say, the DHT stays off rather than joining the public one), `dhtAddrs` (list of `ip:port`).
 `dhtRelays` (HyperDHT keys, hex, of blind relays to use) and `dhtRelayServe` (bool: run one).
 `hyperdht` and `blind-relay` are optional dependencies; hyperdht has native addons (`sodium-native`, `udx-native`): the single
 executable app can't bundle it, and a node that can't load it logs that and goes on without.
@@ -116,7 +122,11 @@ is stored under), and a member that no address reaches is dialled there:
   `learnPublished` greets a member through the DHT when none of its published addresses answers.
 - **Relays.** If no hole can be punched (both ends behind NATs that change ports per destination,
   about a third of cases elsewhere), the dial is tried again through a blind relay, and that machine is
-  dialled through the relay straight away for 10 minutes. A relay carries only what can't go direct.
+  dialled through the relay straight away for 10 minutes. A dial tries up to two relays in turn, in a
+  random order, with one that failed lately tried last; a removed machine's relay is never used. A
+  request gives connecting through the DHT a budget of its own (a hole punch, then the relays), so
+  machines behind such NATs aren't failed by the time a request allows itself once connected. A relay
+  carries only what can't go direct.
   Relays come from `dhtRelays` in config.json (HyperDHT keys), or from members: a machine with
   `dhtRelayServe: true` (one that can be reached from outside: a home server, a forwarded port, public
   IPv6) runs one under a key from its seed, and puts that key in its record, signed. A blind relay pairs
@@ -131,12 +141,14 @@ is stored under), and a member that no address reaches is dialled there:
   that machine goes on it, for up to 45 s idle (the server keeps it 60 s): the TLS session and both
   proofs stand, and the server still checks on each request that the client is a member, as the client
   checks it still accepts the server before reusing it. A kept connection that has closed, or stays
-  silent for 1.5 s, is replaced by a new one and the request sent again (requests between members are
-  safe to repeat: a message carries its id).
+  silent for 1.5 s, is replaced by a new one and the request sent again (most requests between members
+  are safe to repeat: a message carries its id). A lease request isn't: it's sent again only if it was
+  never written, and otherwise waits its full time and fails.
 - **Limits.** 256 DHT connections at once, 32 relay sessions; anyone who saw an announcement can connect,
   and meets the gate, as at the TCP port. Node's own request timeouts don't apply to connections it's
   handed, so dht.js closes one that carries nothing either way for 75 s; a TLS handshake must finish in
-  10 s; and past 240, the oldest connection that hasn't passed a gate is closed for the next. All are
+  10 s; and past 240, the oldest connection that hasn't passed a gate is closed for the next (failing
+  that, the oldest of the team link holding the most; a link holds at most 32). All are
   closed when the node stops.
 - **Certificates.** Each connection through the DHT is shown a new throwaway TLS certificate (one a
   second at most), as at the port: who a machine is, it proves inside, with its machine key. One kept

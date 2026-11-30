@@ -17,7 +17,7 @@ import { httpErr, PeerAnswered } from './errors.js'
  *   call: (host: string, method: 'GET' | 'POST', p: string, obj?: object, o?: { timeout?: number }) => Promise<any>,
  *   version: (h: string) => string | null | undefined,
  *   ownedBy: (pids: number[], cwd?: string | null) => [string, { lastActive: number }] | undefined,
- *   links?: { has: (h: string) => boolean, canonical: (h: string) => Promise<string | null>, lease: (h: string, body: Record<string, unknown>) => Promise<any> },
+ *   links?: { has: (h: string) => boolean, canonical: (h: string) => Promise<string | null>, lease: (h: string, body: Record<string, unknown>) => Promise<any>, holderName: (authority: string, holder: string) => string },
  * }} o links: team links (links.js): a resource on a linked machine is asked over the link, if a
  *   grant there allows it; contested: is this member name two machines' (see peers.js)? Nothing is asked under it then.
  *   nameOf: the member name a name is, or stands for (a member has answered under it: its Tailscale
@@ -63,7 +63,9 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
         if (st === 403 && code === 'link-not-allowed') throw httpErr(403, `${auth} is a team link's machine: a link can't list or break leases there, only claim, renew and release them`)
         if (st === 403 && code === 'link-not-granted') throw httpErr(403, `${auth} doesn't let this network ${body.op === 'claim' || body.op === 'check' ? 'claim' : 'renew'} ${body.resource}: its owner can allow it (natter grant <link> --lease ${body.resource})`)
         if (st === 429 && code === LIMIT_CODE) throw httpErr(429, `${auth} refused: this machine's agents already hold as many leases there as it allows`)
-        if (st) throw httpErr(502, `${auth} refused (${st})`)
+        if (st && /** @type {any} */ (e)?.remote) throw httpErr(502, `${auth} refused (${st})`)
+        // (this machine's own words: no DHT here, a machine the link doesn't have, ...)
+        if (st && st !== 503) throw httpErr(st, errMsg(e))
         throw httpErr(503, `${auth} can't be reached, so its resources can't be claimed or released now (${errMsg(e)})`)
       }
     } else try { r = await call(auth, 'POST', '/v1/lease', body, { timeout: 5000 }) } catch (e) {
@@ -81,7 +83,9 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     }
     // what another machine says is rebuilt from checked parts: none of its words reach a session as ours
     const flag = (/** @type {string} */ k) => r?.[k] === true
-    const lease = cleanLease(r?.lease, auth)
+    // a linked network names its own machines as it does at home: shown here by the names they go by here
+    const named = (/** @type {any} */ l) => l && links?.has(auth) ? { ...l, holder: links.holderName(auth, l.holder) } : l
+    const lease = named(cleanLease(r?.lease, auth))
     // a reply that must describe the lease and can't be read is an error, not a lease without details
     const needs = body.op === 'claim' || (body.op === 'renew' && flag('ok')) || (body.op === 'release' && !flag('ok'))
     if (needs && !lease) throw httpErr(502, `${auth} gave an answer about ${body.resource} that couldn't be read`)
@@ -89,7 +93,7 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
       ok: flag('ok'), renewed: flag('renewed'), released: flag('released'), broken: flag('broken'), same_name: flag('same_name'), notify: flag('notify'), gone: flag('gone'),
       lease,
       ...(Number.isSafeInteger(r?.place) && r.place > 0 && r.place <= 1000 ? { place: r.place } : {}),
-      ...(body.op === 'list' ? { host: auth, leases: (Array.isArray(r?.leases) ? r.leases.slice(0, 1000) : []).map((/** @type {unknown} */ l) => cleanLease(l, auth)).filter(Boolean) } : {}),
+      ...(body.op === 'list' ? { host: auth, leases: (Array.isArray(r?.leases) ? r.leases.slice(0, 1000) : []).map((/** @type {unknown} */ l) => named(cleanLease(l, auth))).filter(Boolean) } : {}),
     }
   }
 

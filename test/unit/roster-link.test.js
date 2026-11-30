@@ -66,3 +66,32 @@ test('records made on an older version: none of the list is shown to a link unti
   assert.ok(a.records.every(x => !x.dk || x.lsig))
   assert.equal(new Set(a.records.map(recId)).size, a.records.length)
 })
+
+test('a link signature that doesn\'t check out is never kept: not from a member passing a record on, not on a record with no key', () => {
+  const r = net()
+  r.remove(A, B.fp)
+  const rm = /** @type {any} */ (r.records.find(x => x.type === 'remove'))
+  assert.ok(rm.lsig, 'the removal carries the remover\'s link signature')
+  const base = r.records.filter(x => x !== rm)
+  // passed on with a garbage link signature: the record is taken, the signature isn't
+  const n = new Roster({ net: r.net, records: base })
+  assert.ok(n.merge([{ ...rm, lsig: 'AAAA' }]))
+  assert.ok(!n.members.has(B.fp), 'the removal counts')
+  assert.equal(/** @type {any} */ (n.records.find(x => recId(x) === recId(rm)))?.lsig, undefined, 'its bad signature isn\'t kept')
+  assert.deepEqual(n.linkView().missing, [A.fp], 'so the list fails closed until the honest one comes')
+  // the honest one then gets in, and the list can be shown again
+  assert.ok(n.merge([rm]))
+  assert.deepEqual(n.linkView().missing, [])
+  assert.ok(new Roster({ net: r.net, records: n.linkView().records, link: true }).dk, 'a linked copy has the new key\'s hash')
+  // the same digest as an honest node's, so hellos don't fall back to whole lists
+  assert.equal(n.digest(), r.digest())
+  // a link signature on a record with no key is refused outright
+  const add = /** @type {any} */ (r.records.find(x => x.type === 'add' && x.fp === C.fp))
+  assert.equal(add.dk, undefined)
+  const m = new Roster({ net: r.net, records: r.records.filter(x => x !== add) })
+  assert.equal(m.merge([{ ...add, lsig: rm.lsig }]), false)
+  assert.ok(!m.members.has(C.fp))
+  // and one saved on disk with a bad signature loses it when loaded
+  const loaded = new Roster({ net: r.net, records: r.records.map(x => x === rm ? { ...x, lsig: 'AAAA' } : x) })
+  assert.deepEqual(loaded.linkView().missing, [A.fp])
+})

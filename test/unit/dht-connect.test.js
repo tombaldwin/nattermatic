@@ -143,6 +143,32 @@ test('a kept connection is used only for a machine still accepted, and one that 
   }
 })
 
+test('a request that mustn\'t be sent twice (a lease request) isn\'t, when a kept connection goes quiet after it was written', { timeout: 30_000 }, async () => {
+  const b = bServer(), conns = b.conns
+  await new Promise(r => b.s.listen(0, '127.0.0.1', () => r(undefined)))
+  const addr = `127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (b.s.address()).port}`
+  const o = { addr, path: '/v1/lease', method: /** @type {const} */ ('POST'), body: '{}', identity: A, accept: new Map([[B.fp, /** @type {any} */ (roster.members.get(B.fp)).publicKey]]), dks: roster.tagDks(), reuse: 'b1', timeout: 2500, once: true }
+  try {
+    await authedRequest(o)
+    const kept = conns.length
+    conns[kept - 1].pause()
+    conns[kept - 1].removeAllListeners('data')
+    const asked = b.asked.length
+    await assert.rejects(authedRequest(o), 'it fails, once its own timeout is up')
+    assert.equal(conns.length, kept, 'and isn\'t sent again on a new connection')
+    assert.equal(b.asked.length, asked)
+    // a kept connection found closed before anything was written: sent on a new one, as ever
+    await authedRequest(o)
+    conns[conns.length - 1].destroy()
+    await sleep(50)
+    assert.equal((await authedRequest(o)).reused, false)
+  } finally {
+    closeIdle()
+    b.s.closeAllConnections()
+    await new Promise(r => b.s.close(r))
+  }
+})
+
 test('the relay a member runs is named in its record, and pairs two ends as HyperDHT asks it to', { timeout: 90_000 }, async () => {
   const tn = await createTestnet(4)
   const bootstrap = tn.bootstrap.map((/** @type {any} */ b) => `${b.host}:${b.port}`)

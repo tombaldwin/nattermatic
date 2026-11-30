@@ -98,7 +98,7 @@ async function readAll(res, max) {
  *   identity: import('./types.js').Identity,
  *   accept: Map<string, crypto.KeyObject>, dks: string[], timeout?: number, signal?: AbortSignal,
  *   anyProto?: boolean, deadline?: number,
- *   connect?: () => Promise<import('node:stream').Duplex>, reuse?: string,
+ *   connect?: () => Promise<import('node:stream').Duplex>, reuse?: string, connectTimeout?: number, once?: boolean,
  * }} AuthOpts
  * accept: the machines we are willing to be talking to (fingerprint -> public key)
  * dks: the network's discovery keys (oldest first), which open the gate
@@ -107,6 +107,10 @@ async function readAll(res, max) {
  * deadline: ms the whole exchange may take (authedRequest), when the caller can't wait for the usual limit
  * connect: run the connection over this stream (a HyperDHT connection, see dht.js) instead of TCP to
  *   `addr`, which then only names it in messages. The TLS and both identity proofs inside are the same
+ * connectTimeout: with `connect`, how long making the stream may take (a DHT dial: dht.js
+ *   DHT_CONNECT_MS); the exchange's own limits start after it, within `deadline`
+ * once: the request mustn't be sent twice (a lease request): on a kept connection that goes quiet
+ *   once it's written, it fails rather than being sent again on a new one
  * reuse: keep the connection afterwards, under this name, and send the next request with the same name
  *   on it if it's still open (see `idle`)
  */
@@ -178,7 +182,8 @@ export async function authedRaw(o) {
   // The first step answers to anyone at the address, who has proved nothing yet. The timeout below only
   // notices silence, so someone sending a byte now and then would otherwise hold this open for good.
   const first = new AbortController()
-  const limit = setTimeout(() => first.abort(), 2 * (o.timeout || 4000))
+  // (connecting through the DHT has a budget of its own, a hole punch then a relay: see connectTimeout)
+  let limit = setTimeout(() => first.abort(), o.connect && o.connectTimeout ? o.connectTimeout : 2 * (o.timeout || 4000))
   /** @type {https.Agent | null} */
   let agent = null
   try {
@@ -188,10 +193,12 @@ export async function authedRaw(o) {
     let base
     if (o.connect) {
       const connect = o.connect
+      const stop = o.signal ? AbortSignal.any([o.signal, first.signal]) : first.signal
       const stream = await unsent(new Promise((resolve, reject) => {
-        first.signal.addEventListener('abort', () => reject(new TimeoutError()), { once: true })
-        connect().then(s => { if (first.signal.aborted) s.destroy(); else resolve(s) }, reject)
+        stop.addEventListener('abort', () => reject(new TimeoutError()), { once: true })
+        connect().then(s => { if (stop.aborted) s.destroy(); else resolve(s) }, reject)
       }))
+      if (o.connectTimeout) { clearTimeout(limit); limit = setTimeout(() => first.abort(), 2 * (o.timeout || 4000)) }
       agent = new StreamAgent(agentOpts, /** @type {import('node:stream').Duplex} */ (stream))
       base = { host: 'localhost', port: 1, agent, servername: '' }
     } else {
@@ -255,14 +262,22 @@ async function secondStep(o, conn, reused) {
       ...base, signal: o.signal, method: o.method || 'GET', path: o.path,
       headers: { ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}), ...o.headers, 'x-agentlink-auth': proof },
     }, resolve)
-    // on a kept connection, silence is given less time: it may have gone with a network change
-    req.setTimeout(reused ? Math.min(o.timeout ?? 4000, REUSED_WAIT) : o.timeout ?? 4000, () => req.destroy(new TimeoutError()))
+    let written = false
+    // on a kept connection, silence is given less time: it may have gone with a network change (but
+    // not for a request that mustn't be sent twice: that one gets the usual time, then fails)
+    req.setTimeout(reused && !o.once ? Math.min(o.timeout ?? 4000, REUSED_WAIT) : o.timeout ?? 4000, () => req.destroy(new TimeoutError()))
     // a kept connection that closed meanwhile, or went quiet: sent again on a new one. No answer came,
-    // so this can send a request twice if the server acted on it and the answer was lost; requests
-    // between members are safe to repeat (a message carries its id, a hello and a claim say the same again)
-    req.on('error', e => reject(reused && !o.signal?.aborted ? new Stale(String(/** @type {any} */ (e)?.message ?? e)) : mapErr(e)))
+    // so this can send a request twice if the server acted on it and the answer was lost: safe for
+    // most requests between members (a message carries its id, a hello says the same again), but not
+    // for a lease request (`once`), which is sent again only if it was never written
+    req.on('error', e => reject(reused && !o.signal?.aborted && (!written || !o.once) ? new Stale(String(/** @type {any} */ (e)?.message ?? e)) : mapErr(e)))
     // nothing is written until the request has the connection the server proved itself on
-    req.on('socket', s => { if (s === sock) req.end(body); else req.destroy(reused ? new Stale('closed') : new PinError('the connection was replaced before the request was sent')) })
+    req.on('socket', s => {
+      if (s !== sock) return req.destroy(reused ? new Stale('closed') : new PinError('the connection was replaced before the request was sent'))
+      if (reused && (sock.destroyed || !sock.writable)) return req.destroy(new Stale('closed'))
+      written = true
+      req.end(body)
+    })
   })
   const name = o.reuse
   res.once('close', () => {

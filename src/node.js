@@ -40,6 +40,7 @@ const HELLO_EVERY = 120_000
 const MAX_PAIR_REQ = MAX_ROSTER_BYTES + (64 << 10)   // a linked network's member list, from a machine that hasn't proved its key yet
 const DHT_KEEP_IDLE_MS = 60_000      // an idle connection through the DHT is kept this long (tls.js reuses it for 45 s)
 const DHT_ROOM = 240                 // connections through the DHT past which one that hasn't passed a gate makes way (dht.js takes 256)
+const LINK_ROOM = 32                 // connections through the DHT one team link may hold at once
 const HELLO_JITTER = 0.5               // each wait between rounds is drawn from HELLO_EVERY × (1 ± this)
 const PEER_FORGET_MS = 30 * 86400_000
 const PEERS_WAIT_MS = 5000             // `peers` answers by then: a machine that slow counts as offline
@@ -106,8 +107,16 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const dhtOpen = new Set()
   dhtServer.on('secureConnection', s => {
     if (dhtOpen.size >= DHT_ROOM) {
-      const idle = [...dhtOpen].find(x => !gated.has(x) && !linkSocks.has(x))
-      idle?.destroy()
+      // one that hasn't passed a gate first; failing that, one of the link holding the most (a linked
+      // network has fewer rights here than our own machines, so it can't hold every place)
+      let out = [...dhtOpen].find(x => !gated.has(x) && !linkSocks.has(x))
+      if (!out) {
+        /** @type {Map<string, import('node:tls').TLSSocket[]>} */
+        const byLink = new Map()
+        for (const x of dhtOpen) { const n = linkSocks.get(x); if (n) byLink.set(n, [...(byLink.get(n) ?? []), x]) }
+        out = [...byLink.values()].sort((a, b) => b.length - a.length)[0]?.[0]
+      }
+      out?.destroy()
     }
     dhtOpen.add(s)
     s.once('close', () => dhtOpen.delete(s))
@@ -117,6 +126,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const pairServer = https.createServer({ ...tlsOpts(newIdentity()), handshakeTimeout: 10_000 }, (req, res) => void pairRequest(req, res).catch(() => { if (!res.headersSent) reply(res, 500, { error: 'internal error' }); else res.destroy() }))
   pairServer.on('tlsClientError', () => {})
   pairServer.on('connection', () => pairServer.setSecureContext(tlsOpts(newIdentity())))
+  /** @type {WeakMap<import('node:net').Socket, () => void>} a pairing answered on this connection, made once the other side confirms */
+  const pairCommits = new WeakMap()
   /** @type {WeakMap<import('node:net').Socket, string>} connection -> the team link whose secret opened the gate (links.js) */
   const linkSocks = new WeakMap()
   /** @type {WeakMap<import('node:net').Socket, string>} ...and that has proved its machine key on it */
@@ -280,7 +291,9 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       const live = new Set([...sessions.values()].map(s => sessionId(s.token)))
       return leases.heldRows().filter(h => h.authority === authority && live.has(h.sid)).map(h => h.sid)
     },
-    // what we know about links changed: our other machines hear of it with a hello round, soon
+    // a link ended or was renamed: its leases, waits and queued messages end with it, or follow it
+    linkChanged: (isLink, to) => { leases.linkChanged(isLink, to); messages.linkChanged(isLink, to) },
+    // what we know about links changed here: our other machines hear of it with a hello round, soon
     changed: () => { clearTimeout(linksHello); linksHello = setTimeout(() => peers.tellAll(), 1000); linksHello.unref?.() },
   })
   rotateLinks = () => links.rotated()
@@ -444,6 +457,9 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         const l = links.gate(ekm, req.headers['x-agentlink-gate'])
         if (!l) return reply(res, 404, { error: 'not found' })
         linkSocks.set(sock, l.net)
+        // at most LINK_ROOM connections through the DHT per link: past that, its oldest goes
+        const mine = [...dhtOpen].filter(x => linkSocks.get(x) === l.net)
+        if (mine.length > LINK_ROOM) mine[0].destroy()
       }
       return reply(res, 200, { fp: me.fp, sig: proveAuth(me.key, 'server', ekm), proto: PROTO })
     }
@@ -590,27 +606,44 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   /**
    * Pairing a team link (links.js), on a pairing code's own listener: the code is the credential. The
    * proof (a header) is checked first: nothing is read for a connection that doesn't know a code under
-   * way, and a wrong one ends every pairing under way. The code's listener closes once the connection
+   * way, and a wrong one ends every pairing under way. The link is made here once the other side
+   * confirms it has made it, on the same connection. The code's listener closes once the connection
    * has (before, it would cut a connection paired through a relay, its answer still on the way).
    * @param {http.IncomingMessage} req @param {Res} res
    */
   async function pairRequest(req, res) {
     const sock = /** @type {import('node:tls').TLSSocket} */ (req.socket)
-    if (req.method !== 'POST' || (req.url || '').split('?')[0] !== '/v1/link/pair' || sock.getProtocol() !== 'TLSv1.3') return reply(res, 404, { error: 'not found' })
+    const p = (req.url || '').split('?')[0]
+    if (req.method !== 'POST' || sock.getProtocol() !== 'TLSv1.3') return reply(res, 404, { error: 'not found' })
+    // 2. the other side checked our answer and made the link: now we do (on the same connection only)
+    if (p === '/v1/link/pair-confirm') {
+      const commit = pairCommits.get(sock)
+      if (!commit) return reply(res, 404, { error: 'not found' })
+      pairCommits.delete(sock)
+      commit()
+      return reply(res, 200, { ok: true })
+    }
+    if (p !== '/v1/link/pair') return reply(res, 404, { error: 'not found' })
     const pairing = links.pairProof(sock, req.headers['x-agentlink-link'])
     if (!pairing) return reply(res, 404, { error: 'not found' })
-    // closed once the other side has the answer and hangs up (or after 30 s): the reply may still be
+    // closed once the other side has confirmed and hangs up (or after 30 s): the reply may still be
     // on its way through a relay when the response has finished here
     let shut = false
-    const close = () => { if (!shut) { shut = true; clearTimeout(cap); void pairing.close().catch(() => {}) } }
+    const close = () => {
+      if (shut) return
+      shut = true; clearTimeout(cap); void pairing.close().catch(() => {})
+      if (pairCommits.delete(sock)) pairing.fail(Object.assign(new Error('the other side didn\'t confirm the link (its machine may say why): nothing was linked'), { status: 502 }))
+    }
     const cap = setTimeout(close, 30_000)
     cap.unref?.()
     sock.once('close', close)
     let d = null
     try { d = JSON.parse(await readBody(req, MAX_REQ)) } catch {}
-    const out = links.pairIn(pairing, d)
-    // (it proved the code: it may know the pairing was refused, though not why)
-    return out ? reply(res, 200, out) : reply(res, 409, { error: 'refused', code: 'pair-refused' })
+    let out
+    try { out = links.pairIn(pairing, d) } catch (e) { pairing.fail(/** @type {Error} */ (e)); throw e }
+    if (!out) return reply(res, 409, { error: 'refused', code: 'pair-refused' })   // (it proved the code: it may know it was refused, not why)
+    pairCommits.set(sock, out.commit)
+    return reply(res, 200, out.body)
   }
 
   /** @param {http.IncomingMessage} req @param {Res} res @param {URL} u @param {string} p @param {Record<string, any>} d */
@@ -764,9 +797,9 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   }, log) : null
   // members' own records on HyperDHT: only hints too, each address probed like a beacon's (see dht.js)
   // and connections that come in through the DHT (stage 1b) go to the same TLS server as the port's
-  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: (conn, kind) => (kind === 'pair' ? pairServer : dhtServer).emit('connection', conn), onPeer: ({ fp, host, addrs, pub }) => {
+  const dhtReady = cfg.dht ? startDht({ cfg, roster, stats, log, serve: (conn, kind) => (kind === 'pair' ? pairServer : dhtServer).emit('connection', conn), onPeer: ({ fp, host, addrs, pub, at }) => {
     const m = roster.members.get(fp)
-    if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs, pub)
+    if (m && m.host === host && m.fp !== me.fp) void peers.learnPublished(m.host, addrs, pub, at)
   } }).then(d => { if (closing) void d?.stop(); else { dht = d; void links.listenAll() } }, e => log('could not start the DHT:', errMsg(e))) : null
 
   const leaseEvery = Number(process.env.NATTERMATIC_LEASE_SWEEP_MS) || 15_000

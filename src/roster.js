@@ -95,7 +95,7 @@ const KEY44 = (/** @type {unknown} */ k) => typeof k === 'string' && k.length ==
 function wellFormed(r, link = false) {
   if (!r || typeof r !== 'object') return false
   if (link ? r.dk !== undefined || r.keys !== undefined || r.lsig !== undefined || (r.dkh !== undefined && !KEY44(r.dkh))
-    : r.dkh !== undefined || r.khs !== undefined || (r.lsig !== undefined && (typeof r.lsig !== 'string' || !ASCII_KEY.test(r.lsig) || r.lsig.length > 200))) return false
+    : r.dkh !== undefined || r.khs !== undefined || (r.lsig !== undefined && (typeof r.lsig !== 'string' || !ASCII_KEY.test(r.lsig) || r.lsig.length > 200 || !carriesKey(r)))) return false
   if (r.type !== 'add' && r.type !== 'remove' && r.type !== 'snapshot') return false
   if (typeof r.fp !== 'string' || !ASCII_KEY.test(r.fp) || r.fp.length > 64 || typeof r.by !== 'string' || !ASCII_KEY.test(r.by) || r.by.length > 64) return false
   if (typeof r.sig !== 'string' || !ASCII_KEY.test(r.sig) || r.sig.length > 200 || !Number.isSafeInteger(r.at) || r.at < 0) return false
@@ -302,6 +302,8 @@ export class Roster {
     /** @type {ReturnType<Roster['addsBySigner']> | undefined} */
     let adds
     let signedMore = false
+    /** @type {RosterRecord[]} new records' link-form signatures, checked once their signers are known */
+    const lsigsIn = []
     for (const r of Array.isArray(list) ? list : []) {
       if (!wellFormed(r, this.link) || this.forged.has(recKey(r))) continue
       if (this.ids.has(recId(r))) { signedMore = this.takeLsig(r) || signedMore; continue }
@@ -311,7 +313,10 @@ export class Roster {
       if (held && r.type === 'add' && r.at <= held.at) continue
       if (held && r.type === 'snapshot' && (r.at < held.at || (r.at === held.at && recId(r) < recId(held)))) continue
       const o = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (r))
-      const clean = /** @type {RosterRecord} */ (/** @type {unknown} */ (Object.fromEntries(['type', 'host', 'fp', 'cert', 'at', 'by', 'dk', 'dkh', 'seen', 'list', 'keys', 'khs', 'sig', 'lsig'].filter(k => o[k] !== undefined).map(k => [k, o[k]]))))
+      // a link-form signature is taken only once checked, after replay (see takeLsig): one that didn't
+      // check out, kept, would block the honest one and stop the record reaching linked networks
+      const clean = /** @type {RosterRecord} */ (/** @type {unknown} */ (Object.fromEntries(['type', 'host', 'fp', 'cert', 'at', 'by', 'dk', 'dkh', 'seen', 'list', 'keys', 'khs', 'sig'].filter(k => o[k] !== undefined).map(k => [k, o[k]]))))
+      if (typeof o.lsig === 'string') lsigsIn.push(/** @type {RosterRecord} */ ({ ...clean, lsig: o.lsig }))
       const size = Buffer.byteLength(JSON.stringify(clean))
       if (clean.type === 'snapshot') {
         // it's what makes room, so it always gets in, and only the founder's can
@@ -326,6 +331,7 @@ export class Roster {
     }
     if (!added) return signedMore
     this.replay()
+    for (const r of lsigsIn) this.takeLsig(r)
     return signedMore || this.ids.size !== before.size || [...this.ids].some(s => !before.has(s))
   }
 
@@ -342,7 +348,7 @@ export class Roster {
   takeLsig(r) {
     if (!this.adds(r)) return false
     const held = this.records.find(x => recId(x) === recId(r))
-    const signer = this.ranked.get(/** @type {RosterRecord} */ (held).by)
+    const signer = held && this.ranked.get(held.by)
     if (!held || !signer || !verifyLinkForm(signer.publicKey, { ...held, lsig: r.lsig })) return false
     this.records = this.records.map(x => x === held ? { ...held, lsig: r.lsig } : x)
     this.lsigs = new Set(this.records.filter(x => x.lsig).map(recId))

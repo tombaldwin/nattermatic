@@ -53,7 +53,8 @@ import https from 'node:https'
 import { fingerprint } from './cert.js'
 import { proveAuth, checkAuth, gateOk, sha256, dkHash } from './crypto.js'
 import { authedRequest, exporterOf, StreamAgent, MIN_RATE, MAX_BODY } from './tls.js'
-import { Roster, recordBudget } from './roster.js'
+import { DHT_CONNECT_MS } from './dht.js'
+import { Roster, recordBudget, MAX_ROSTER_BYTES } from './roster.js'
 import { writeAtomic, errMsg, sanitizeName, NODE_NAMES } from './config.js'
 import { parseResource } from './leases.js'
 
@@ -70,6 +71,9 @@ const HELLO_EVERY = 10 * 60_000                    // each machine greets each l
 const TOMBSTONE_MS = 30 * 86400_000                // an ended link is remembered (so every machine here hears) this long
 const NAME = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/
 const LISTEN_KEYS = 3                              // of our keys in grace, the newest this many are listened under (any opens the gate)
+/** @type {Record<string, number>} the largest answer taken to each request (others: 64 KiB): only a hello carries a member list */
+const ROUTE_MAX = { '/v1/link/hello': 2 * MAX_ROSTER_BYTES + (64 << 10), '/v1/link/roster': 4 << 10, '/v1/link/bye': 4 << 10 }
+const REFRESH_MS = 60_000                          // a copy of a linked network's list is fetched again, to look for a machine it lacks, at most this often
 
 // 256 short words, easy to say and hear: a code is a number and three of them (about 34 bits, stretched)
 export const WORDS = (
@@ -171,8 +175,9 @@ export function parseFor(s) {
  */
 
 /** @param {any} g @param {number} t @returns {Grant | null} */
-const cleanGrant = (g, t) => Number.isSafeInteger(g?.until) && Number.isSafeInteger(g?.updated) && g.updated <= t + 86400_000
-  ? { until: Math.min(Math.max(g.until, 0), t + MAX_GRANT_MS), updated: g.updated, ...(g.reply ? { reply: true } : {}) } : null
+// (kept as given, not clamped to this machine's clock: two machines whose clocks differ must still hold the same)
+const cleanGrant = (g, t) => Number.isSafeInteger(g?.until) && Number.isSafeInteger(g?.updated) && g.updated <= t + 86400_000 && g.until >= 0 && g.until <= t + MAX_GRANT_MS + 86400_000
+  ? { until: g.until, updated: g.updated, ...(g.reply ? { reply: true } : {}) } : null
 const GRANT_KEY = /^(?:[a-z0-9._-]{1,48}|lease:[a-z0-9._:/+-]{1,200})@[a-z0-9.-]{1,253}$/
 /** A grant's key: what it's for (an agent, or `lease:` and a resource) on one of our machines. @param {'message' | 'lease'} kind @param {string} what @param {string} host */
 const grantKey = (kind, what, host) => `${kind === 'lease' ? 'lease:' : ''}${what}@${host}`
@@ -201,13 +206,15 @@ function cleanLink(l, t) {
   }
 }
 /**
- * A link's grants as kept: an ended or revoked one only while its end still has to spread (as long as
- * an ended link is remembered), and at most MAX_GRANTS of those left, the newest.
+ * A link's grants as kept: at most MAX_GRANTS in force (the newest), and as many ended or revoked
+ * ones, only while their end still has to spread (as long as an ended link is remembered). One that
+ * has ended never pushes out one in force.
  * @param {Record<string, Grant>} out @param {number} t
  */
 function pruned(out, t) {
-  const kept = Object.entries(out).filter(([, g]) => g.until > t || g.updated > t - TOMBSTONE_MS)
-  return Object.fromEntries(kept.length > MAX_GRANTS ? kept.sort(([, a], [, b]) => b.updated - a.updated).slice(0, MAX_GRANTS) : kept)
+  const newest = (/** @type {[string, Grant][]} */ es) => es.length > MAX_GRANTS ? es.sort(([, a], [, b]) => b.updated - a.updated).slice(0, MAX_GRANTS) : es
+  const all = Object.entries(out)
+  return Object.fromEntries([...newest(all.filter(([, g]) => g.until > t)), ...newest(all.filter(([, g]) => g.until <= t && g.updated > t - TOMBSTONE_MS))])
 }
 /** The order grants are listed and compared in. @param {{ kind: string, agent: string, host: string }} a @param {{ kind: string, agent: string, host: string }} b */
 const byGrant = (a, b) => { const x = `${a.kind} ${a.host} ${a.agent}`, y = `${b.kind} ${b.host} ${b.agent}`; return x < y ? -1 : x > y ? 1 : 0 }
@@ -235,14 +242,17 @@ function cleanIn(raw) {
  *   changed?: () => void,
  *   leaseIn?: (holderHost: string, d: Record<string, unknown>) => object,
  *   sidsHolding?: (authority: string) => string[],
+ *   linkChanged?: (isLink: (h: string) => boolean, to: ((h: string) => string) | null) => void,
  * }} o
  *   roster: this network's; dht: the running DHT (dht.js), or null; taken: is this host already a name
  *   here?; deliverIn: store a message from a link for a session here (messages.js); changed: what we
  *   know about links changed (the next hellos carry it); leaseIn: a lease request from a linked machine,
  *   held under its link address (lease-api.js remoteLease); sidsHolding: the sessions here, live, that
- *   hold leases on that authority's resources (what it may ask, to know a holder has gone)
+ *   hold leases on that authority's resources (what it may ask, to know a holder has gone);
+ *   linkChanged: a link ended (to: null) or was renamed, so what's kept here under its names (leases,
+ *   waits, queued messages) is ended or follows it, and never goes to another link that takes the name
  */
-export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deliverIn, changed = () => {}, leaseIn = () => { throw httpErr(501, 'no leases here') }, sidsHolding = () => [] }) {
+export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deliverIn, changed = () => {}, leaseIn = () => { throw httpErr(501, 'no leases here') }, sidsHolding = () => [], linkChanged = () => {} }) {
   const me = cfg.identity
   const file = path.join(cfg.dir, 'links.json')
   const copiesDir = path.join(cfg.dir, 'links')
@@ -250,16 +260,36 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   const links = new Map()
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'))
-    for (const raw of Array.isArray(d?.links) ? d.links : []) { const l = cleanLink(raw, now()); if (l) links.set(l.net, l) }
+    // another network's (this machine was in it before): none of its links are this one's
+    if (d?.net === undefined || d.net === cfg.net) for (const raw of Array.isArray(d?.links) ? d.links : []) { const l = cleanLink(raw, now()); if (l) links.set(l.net, l) }
   } catch {}
   /** @type {Map<string, { lastSeen: number, lastError: string }>} their network -> how it went last (this machine's) */
   const health = new Map()
   // records of a linked network's list taken in, per link a minute (each costs a signature check)
   const budget = recordBudget({ now })
-  const save = () => {
-    for (const l of links.values()) l.out = pruned(l.out, now())
-    writeAtomic(file, JSON.stringify({ links: [...links.values()] }, null, 1) + '\n', 0o600)
-    changed()
+  /**
+   * Write what we know about links. `tell`: a change made here, which our other machines hear of with
+   * a hello round at once; one learnt from them (or a linked network) goes with the usual rounds, or
+   * every change would cost a round from every machine.
+   * @param {boolean} [tell]
+   */
+  const save = (tell = true) => {
+    for (const l of links.values()) {
+      l.out = pruned(l.out, now())
+      // an ended link is forgotten once every machine here has had time to hear it ended
+      if (l.removed && now() - l.updated > TOMBSTONE_MS) { links.delete(l.net); copies.delete(l.net); try { fs.rmSync(copyFile(l.net), { force: true }) } catch {} }
+    }
+    writeAtomic(file, JSON.stringify({ net: cfg.net, links: [...links.values()] }, null, 1) + '\n', 0o600)
+    if (tell) changed()
+  }
+  /** The host names link `name` gives (<machine>.<name>.link, <name>.link). @param {string} name */
+  const namesOf = name => (/** @type {string} */ h) => h === name + LINK_SUFFIX || h.endsWith(`.${name}${LINK_SUFFIX}`)
+  /** Link `name` ended here: what's kept under its names ends with it. @param {string} name */
+  const ended = name => { try { linkChanged(namesOf(name), null) } catch (e) { log(`tidying up after the link ${name}${LINK_SUFFIX}: ${errMsg(e)}`) } }
+  /** Link `from` is called `to` now: what's kept under its names follows it. @param {string} from @param {string} to */
+  const renamed = (from, to) => {
+    if (from === to) return
+    try { linkChanged(namesOf(from), h => h.slice(0, -(from.length + LINK_SUFFIX.length)) + to + LINK_SUFFIX) } catch (e) { log(`renaming ${from}${LINK_SUFFIX}: ${errMsg(e)}`) }
   }
 
   // ---- the other networks' member lists (this machine's copies, in link form) ----
@@ -296,12 +326,17 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     if (l) keyFromCopy(l)
     return true
   }
-  /** Their newest key, as our copy of their list now has it, for the machines here with none yet. @param {Link} l */
+  /**
+   * Their newest key, as our copy of their list now has it, for the machines here with none yet. The
+   * copy is checked, so it wins over what we were told even if that's dated later (concurrent removals
+   * there: the one that counts isn't always the latest); it's passed on as newer than what it replaces.
+   * @param {Link} l
+   */
   function keyFromCopy(l) {
     const c = copyOf(l.net), at = c.dkAt.at(-1) ?? 0
-    if (!c.dk || c.dk === l.key || at < l.keyAt) return false
-    l.key = c.dk; l.keyAt = at
-    save()
+    if (!c.dk || c.dk === l.key) return false
+    l.key = c.dk; l.keyAt = Math.max(at, l.keyAt + 1)
+    save(false)
     void listenAll()
     return true
   }
@@ -338,7 +373,12 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     const l = [...links.values()].find(x => live(x) && x.name === name)
     if (!l) return null
     const copy = copyOf(l.net)
-    if (!parts.length) { const m = copy.members.get(l.paired); return { link: l, fp: l.paired, host: m?.host ?? '' } }
+    if (!parts.length) {
+      // the machine we linked with, while it's theirs; once it isn't (removed, or reinstalled), the one
+      // of theirs that joined first (every machine here with the same copy picks the same)
+      const m = copy.members.get(l.paired) ?? (copy.members.size ? [...copy.members.values()].sort((a, b) => a.rank - b.rank)[0] : undefined)
+      return { link: l, fp: m?.fp ?? l.paired, host: m?.host ?? '' }
+    }
     const label = parts.join('.')
     const m = [...copy.members.values()].find(x => machineLabel(x.host) === label)
     return { link: l, fp: m?.fp ?? '', host: m?.host ?? '' }
@@ -347,8 +387,8 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   const machineKey = (l, fp) => copyOf(l.net).members.get(fp)?.publicKey ?? (fp === l.paired && !copyOf(l.net).members.size ? new crypto.X509Certificate(l.pairedCert).publicKey : null)
   /** @param {Link} l @param {string} theirHost */
   const addrOf = (l, theirHost) => `${machineLabel(theirHost)}.${l.name}${LINK_SUFFIX}`
-  /** The hash of their newest key: our copy's, or what another machine here told us if that's newer. @param {Link} l */
-  const theirKey = l => { const c = copyOf(l.net); return c.dk && (c.dkAt.at(-1) ?? 0) >= l.keyAt ? c.dk : l.key }
+  /** The hash of their newest key: our copy's (checked), or what another machine here told us if we have none. @param {Link} l */
+  const theirKey = l => copyOf(l.net).dk || l.key
   /** Our discovery keys still in grace, newest first. */
   const ourDks = () => roster.gateDks(now()).slice().reverse()
   /** The link key from one of our discovery keys (the current one by default) and their newest key's hash. @param {Link} l @param {string} [dk] */
@@ -358,6 +398,13 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   }
   /** The link keys we take connections under (from our keys still in grace: newest first). @param {Link} l @param {number} [n] */
   const linkKeysOf = (l, n = Infinity) => [...new Set(ourDks().slice(0, n).map(dk => linkKeyOf(l, dk)))].filter(Boolean)
+
+  /**
+   * When a request to a linked machine must be done by, from now: a connection through the DHT, then
+   * the exchange at no less than MIN_RATE (one that trickles out its answer is cut off then).
+   * @param {string} p @param {object} body @param {number} [timeout]
+   */
+  const deadlineFor = (p, body, timeout = 4000) => now() + DHT_CONNECT_MS + 3 * timeout + Math.ceil((Buffer.byteLength(JSON.stringify(body)) + (ROUTE_MAX[p] ?? 64 << 10)) / MIN_RATE)
 
   // ---- listening: each link's keys for this machine, this hour (and the last, a while) ----
   /** @type {Map<string, { key: string, epoch: number, close: () => Promise<void> }[]>} their network -> listeners */
@@ -394,12 +441,13 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
    * A request to machine `fp` of a linked network, through the DHT, under the link key. If that machine
    * isn't found under it, the keys from our discovery keys still in grace are tried: after a removal
    * here, the other network listens under the old key until it has our new list. What it answers is
-   * kept to its status and a code: none of its words are passed on as ours.
-   * @param {Link} l @param {string} fp @param {string} p @param {object} body @param {number} [timeout]
+   * kept to its status and a code (`remote` marks it as its answer): none of its words are passed on as
+   * ours. However slowly it answers, all of it ends by `until`, and an answer is at most ROUTE_MAX.
+   * @param {Link} l @param {string} fp @param {string} p @param {object} body @param {number} [timeout] @param {number} [until]
    */
-  async function callOnce(l, fp, p, body, timeout = 4000) {
+  async function callOnce(l, fp, p, body, timeout = 4000, until = deadlineFor(p, body, timeout)) {
     const d = dht()
-    if (!d) throw httpErr(409, 'the DHT is off on this machine (it needs "dht": true in config.json)')
+    if (!d) throw noDht()
     const key = machineKey(l, fp)
     if (!key) throw httpErr(404, `no machine of ${l.name}${LINK_SUFFIX} with that key (its member list here may be behind)`)
     const host = copyOf(l.net).members.get(fp)?.host
@@ -422,16 +470,18 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
           throw errs.find(x => !/PEER_NOT_FOUND/.test(errMsg(x))) ?? errs[0]
         }
       }
+      const ms = until - now()
+      if (ms <= 0) { last ??= Object.assign(new Error(`${addr} didn't answer in time`), { code: 'timeout' }); break }
       try {
         const r = await authedRequest({
-          addr, connect, reuse: `link:${l.net}:${fp}:${k.slice(0, 8)}`, method: 'POST', path: p, body: text,
-          identity: me, accept: new Map([[fp, key]]), dks: [k], timeout: t,
-        })
+          addr, connect, connectTimeout: DHT_CONNECT_MS, reuse: `link:${l.net}:${fp}:${k.slice(0, 8)}`, method: 'POST', path: p, body: text,
+          identity: me, accept: new Map([[fp, key]]), dks: [k], timeout: Math.min(t, ms), deadline: ms, once: p === '/v1/link/lease',
+        }, ROUTE_MAX[p] ?? 64 << 10)
         let data = null
         try { data = JSON.parse(r.text) } catch {}
         if (r.status !== 200) {
           const code = typeof data?.code === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(data.code) ? data.code : undefined
-          throw Object.assign(new Error(`${addr} refused the request (${r.status}${code ? `, ${code}` : ''})`), { status: r.status, code })
+          throw Object.assign(new Error(`${addr} refused the request (${r.status}${code ? `, ${code}` : ''})`), { status: r.status, code, remote: true })
         }
         health.set(l.net, { lastSeen: now(), lastError: '' })
         return data && typeof data === 'object' ? data : {}
@@ -440,12 +490,19 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     health.set(l.net, { lastSeen: health.get(l.net)?.lastSeen ?? 0, lastError: errMsg(last) })
     throw last
   }
-  /** callOnce, telling it our member list first if it doesn't know this machine yet. @param {Link} l @param {string} fp @param {string} p @param {object} body @param {number} [timeout] */
+  /**
+   * callOnce, telling it our member list first if it doesn't know this machine yet: the whole within
+   * the time of one request and one list.
+   * @param {Link} l @param {string} fp @param {string} p @param {object} body @param {number} [timeout]
+   */
   async function call(l, fp, p, body, timeout) {
-    try { return await callOnce(l, fp, p, body, timeout) } catch (e) {
+    const until = deadlineFor(p, body, timeout)
+    try { return await callOnce(l, fp, p, body, timeout, until) } catch (e) {
       if (/** @type {any} */ (e)?.code !== 'link-unknown-member') throw e
-      await callOnce(l, fp, '/v1/link/roster', { records: view().records }, timeout)
-      return callOnce(l, fp, p, body, timeout)
+      const records = view().records
+      const more = until + (deadlineFor('/v1/link/roster', { records }, timeout) - now())
+      await callOnce(l, fp, '/v1/link/roster', { records }, timeout, more)
+      return callOnce(l, fp, p, body, timeout, more)
     }
   }
 
@@ -471,7 +528,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   async function greet(l, fp) {
     const r = await call(l, fp, '/v1/link/hello', helloBody(l))
     if (Array.isArray(r.records)) mergeCopy(l.net, r.records, l.net)
-    if (theirGrants(l, r.grants)) save()
+    if (theirGrants(l, r.grants)) save(false)
     const v = viewOrNull()
     if (!v) return false
     if (!r.need) return true
@@ -534,7 +591,9 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     const g = () => ({ until: now() + (forMs > 0 ? Math.min(forMs, MAX_GRANT_MS) : GRANT_MS), updated: now() })
     return Object.fromEntries([...agents.map(a => [grantKey('message', a, cfg.host), g()]), ...resources.map(r => [grantKey('lease', r, cfg.host), g()])])
   }
-  const noDht = () => httpErr(409, 'linking needs the DHT, which is off on this machine: add "dht": true to config.json, then restart the node')
+  const noDht = () => cfg.dht
+    ? httpErr(503, 'linking needs the DHT, which hasn\'t started on this machine yet (or couldn\'t be loaded: node.log says): try again in a minute')
+    : httpErr(409, 'linking needs the DHT, which is off on this machine: add "dht": true to config.json, then restart the node')
 
   /**
    * Start a pairing here: a code to read out, good for CODE_MS. `wait` resolves when the other side
@@ -615,10 +674,14 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
   }
 
   /**
-   * A new link (or one that ended, made again: its grants each way start afresh).
+   * A new link (or one that ended, made again: its grants each way start afresh). A pairing proved by a
+   * code replaces a link still live with that network (one side may have lost the other's bye, or
+   * the answer to a pairing): what was kept under its name ends with it.
    * @param {{ net: string, id: string, name: string, paired: string, pairedCert: string, out: Record<string, Grant>, theirs: unknown, records: unknown }} o
    */
   function made({ net, id, name, paired, pairedCert, out, theirs, records }) {
+    const old = links.get(net)
+    if (old && live(old)) { log(`the link with that network, ${old.name}${LINK_SUFFIX}, is replaced by the new one`); ended(old.name); behind.delete(net) }
     copies.delete(net)
     try { fs.rmSync(copyFile(net), { force: true }) } catch {}
     /** @type {Link} */
@@ -635,23 +698,32 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
 
   /**
    * The server's side of pairing (POST /v1/link/pair, on a pairing code's own listener), once pairProof
-   * found the pairing: check the other side, make the link, answer with ours.
+   * found the pairing: check the other side and answer with ours. The link is made (`commit`) only
+   * once the other side has checked our answer, made it too, and said so on the same connection
+   * (POST /v1/link/pair-confirm), so neither side has a link the other hasn't.
    * @param {NonNullable<ReturnType<typeof pairProof>>} p @param {any} d
+   * @returns {{ body: object, commit: () => void } | null}
    */
   function pairIn(p, d) {
     const c = checkPeer(d, p.ekm, 'client')
-    const old = typeof d?.net === 'string' ? links.get(d.net) : undefined
     /** @type {ReturnType<typeof view> | null} */
     let v = null
     try { v = view() } catch (e) { p.fail(/** @type {Error} */ (e)); return null }
-    if (c.why !== null || (old && live(old)) || typeof d.id !== 'string' || !/^[\w-]{16,64}$/.test(d.id)) {
-      p.fail(c.why !== null ? httpErr(403, `the other side didn't check out: ${c.why}`) : old && live(old) ? httpErr(409, `that network is already linked, as ${old.name}${LINK_SUFFIX}`) : httpErr(403, 'the other side sent a link we can\'t use'))
+    if (c.why !== null || typeof d.id !== 'string' || !/^[\w-]{16,64}$/.test(d.id)) {
+      p.fail(c.why !== null ? httpErr(403, `the other side didn't check out: ${c.why}`) : httpErr(403, 'the other side sent a link we can\'t use'))
       return null
     }
-    const l = made({ net: d.net, id: d.id, name: p.name, paired: d.fp, pairedCert: String(d.cert), out: grantsFor(p.agents, p.resources, p.forMs), theirs: d.grants, records: d.records })
-    log(`linked with ${c.host}'s network as ${l.name}${LINK_SUFFIX}`)
-    p.done({ name: l.name + LINK_SUFFIX, host: c.host, words: confirmWords(p.auth, p.ekm), grants: grantsOut(l) })
-    return { v: 3, proof: codeProof(p.auth, 'server', p.ekm), fp: me.fp, cert: me.cert, sig: proveAuth(me.key, 'server', p.ekm), net: cfg.net, records: v.records, grants: grantsOut(l) }
+    const out = grantsFor(p.agents, p.resources, p.forMs)
+    const offered = Object.entries(out).map(([k, g]) => ({ ...fromKey(k), until: g.until })).sort(byGrant)
+    const host = c.host
+    return {
+      body: { v: 4, proof: codeProof(p.auth, 'server', p.ekm), fp: me.fp, cert: me.cert, sig: proveAuth(me.key, 'server', p.ekm), net: cfg.net, records: v.records, grants: offered },
+      commit: () => {
+        const l = made({ net: d.net, id: d.id, name: p.name, paired: d.fp, pairedCert: String(d.cert), out, theirs: d.grants, records: d.records })
+        log(`linked with ${host}'s network as ${l.name}${LINK_SUFFIX}`)
+        p.done({ name: l.name + LINK_SUFFIX, host, words: confirmWords(p.auth, p.ekm), grants: grantsOut(l) })
+      },
+    }
   }
 
   /**
@@ -673,23 +745,28 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     try { stream = await d.dial(d.keyPair(seed).publicKey.toString('hex'), { home: false }) } catch (e) {
       throw httpErr(404, `nobody is waiting with that code (${errMsg(e)}): check it, or ask for a new one`)
     }
-    let r
+    const pair = pairOut(stream)
     try {
-      r = await pairOut(stream, ekm => ({
-        headers: { 'x-agentlink-link': codeProof(auth, 'client', ekm) },
-        body: { v: 3, fp: me.fp, cert: me.cert, sig: proveAuth(me.key, 'client', ekm), net: cfg.net, records: v.records, id, grants: offered },
-      }))
-    } catch (e) { throw httpErr(502, `the machine at that code didn't answer (${errMsg(e)}): nothing was linked`) }
-    const x = r.data
-    if (r.status === 409 && x?.code === 'pair-refused') throw httpErr(409, 'the machine at that code refused the link (it may be linked with this network already, or this machine didn\'t check out there; its owner sees why): nothing was linked')
-    if (r.status !== 200 || typeof x?.proof !== 'string' || !safeEq(x.proof, codeProof(auth, 'server', r.ekm))) throw httpErr(403, 'the machine at that code didn\'t prove it knows it: nothing was linked')
-    const c = checkPeer(x, r.ekm, 'server')
-    if (c.why !== null) throw httpErr(403, `the other machine didn't check out (${c.why}): nothing was linked`)
-    const old = links.get(x.net)
-    if (old && live(old)) throw httpErr(409, `that network is already linked, as ${old.name}${LINK_SUFFIX}`)
-    const l = made({ net: x.net, id, name: bare, paired: x.fp, pairedCert: String(x.cert), out, theirs: x.grants, records: x.records })
-    log(`linked with ${c.host}'s network as ${l.name}${LINK_SUFFIX}`)
-    return { name: l.name + LINK_SUFFIX, host: c.host, words: confirmWords(auth, r.ekm), grants: grantsOut(l), theirs: l.in.list.map(g => ({ ...g, address: `${g.agent}@${addrOf(l, g.host)}` })) }
+      let r
+      try {
+        r = await pair.post('/v1/link/pair', ekm => ({
+          headers: { 'x-agentlink-link': codeProof(auth, 'client', ekm) },
+          body: { v: 4, fp: me.fp, cert: me.cert, sig: proveAuth(me.key, 'client', ekm), net: cfg.net, records: v.records, id, grants: offered },
+        }))
+      } catch (e) { throw httpErr(502, `the machine at that code didn't answer (${errMsg(e)}): nothing was linked`) }
+      const x = r.data
+      if (r.status === 409 && x?.code === 'pair-refused') throw httpErr(409, 'the machine at that code refused the link (this machine didn\'t check out there, or its member list can\'t be shown to linked networks yet; its owner sees why): nothing was linked')
+      if (r.status !== 200 || typeof x?.proof !== 'string' || !safeEq(x.proof, codeProof(auth, 'server', r.ekm))) throw httpErr(403, 'the machine at that code didn\'t prove it knows it: nothing was linked')
+      const c = checkPeer(x, r.ekm, 'server')
+      if (c.why !== null) throw httpErr(403, `the other machine didn't check out (${c.why}): nothing was linked`)
+      // it makes the link once we say we have (on this connection): if that doesn't get there, neither side has it
+      let ok
+      try { ok = await pair.post('/v1/link/pair-confirm', () => ({ headers: {}, body: {} })) } catch (e) { throw httpErr(502, `the machine at that code didn't confirm the link (${errMsg(e)}): nothing was linked here (if it shows the link there, run natter link again: a new link replaces it)`) }
+      if (ok.status !== 200) throw httpErr(502, 'the machine at that code didn\'t confirm the link: nothing was linked')
+      const l = made({ net: x.net, id, name: bare, paired: x.fp, pairedCert: String(x.cert), out, theirs: x.grants, records: x.records })
+      log(`linked with ${c.host}'s network as ${l.name}${LINK_SUFFIX}`)
+      return { name: l.name + LINK_SUFFIX, host: c.host, words: confirmWords(auth, r.ekm), grants: grantsOut(l), theirs: l.in.list.map(g => ({ ...g, address: `${g.agent}@${addrOf(l, g.host)}` })) }
+    } finally { pair.close() }
   }
 
   // ---- a linked network's machine, calling here ----
@@ -720,7 +797,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     health.set(l.net, { lastSeen: now(), lastError: '' })
     switch (p) {
       case '/v1/link/hello': {
-        if (theirGrants(l, d?.grants)) save()
+        if (theirGrants(l, d?.grants)) save(false)
         const v = viewOrNull()
         return { status: 200, body: { digest: v?.digest ?? '', grants: grantsOut(l), need: d?.digest !== copyOf(l.net).digest(), ...(v && d?.have !== v.digest ? { records: v.records } : {}) } }
       }
@@ -784,20 +861,40 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     l.out[k] = { until: Math.max(until, g?.until ?? 0), updated: now(), ...(!g || g.until <= now() || g.reply ? { reply: true } : {}) }
     save()
   }
+  /** @type {Map<string, number>} link -> when its list was last fetched to look for a machine our copy lacks */
+  const refreshed = new Map()
   /**
    * The link (and the machine of theirs) a host names, learning their list first if this machine has
-   * none yet. A machine name they don't have is refused (with the ones they do).
+   * none yet, or fetching it again (now and then) if it doesn't name that machine: a machine they
+   * added lately. A machine name they don't have is refused (with the ones they do), but only once
+   * their list says so: if it can't be had, that's an error to try again after, not a refusal.
    * @param {string} host
    */
   async function target(host) {
     let r = resolve(host)
     if (!r) throw httpErr(404, `${host} isn't a link of this network's (natter links)`)
-    if (!copyOf(r.link.net).members.size) { await greet(r.link, r.link.paired).catch(() => false); r = resolve(host) ?? r }
+    const l = r.link
+    const empty = !copyOf(l.net).members.size
+    if (empty || (!r.fp && now() - (refreshed.get(l.net) ?? 0) >= REFRESH_MS)) {
+      refreshed.set(l.net, now())
+      try { await greetAny(l) } catch (e) {
+        if (empty) throw Object.assign(new Error(`${l.name}${LINK_SUFFIX} can't be reached to learn its machines yet (${errMsg(e)})`), { status: 503 })
+      }
+      r = resolve(host) ?? r
+    }
     if (!r.fp) {
-      const known = [...copyOf(r.link.net).members.values()].map(m => addrOf(r.link, m.host))
-      throw httpErr(404, `${host} isn't a machine of ${r.link.name}${LINK_SUFFIX}${known.length ? `: its machines are ${known.join(', ')}` : ''}`)
+      if (!copyOf(l.net).members.size) throw Object.assign(new Error(`${l.name}${LINK_SUFFIX} can't be reached to learn its machines yet`), { status: 503 })
+      const known = [...copyOf(l.net).members.values()].map(m => addrOf(l, m.host))
+      throw httpErr(404, `${host} isn't a machine of ${l.name}${LINK_SUFFIX}: its machines are ${known.join(', ')}`)
     }
     return r
+  }
+  /** Greet a link's machines in turn until one answers (to learn their list). @param {Link} l */
+  async function greetAny(l) {
+    /** @type {unknown} */
+    let last = new Error('no machine of it is known here')
+    for (const fp of targets(l).slice(0, 3)) { try { await greet(l, fp); return } catch (e) { last = e } }
+    throw last
   }
   /**
    * Hand messages to a machine of a link (the forwarding loop and direct sends, messages.js). What
@@ -833,9 +930,9 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
    * @param {string} host
    */
   async function canonical(host) {
-    let r = resolve(host)
-    if (r && !copyOf(r.link.net).members.size) { await greet(r.link, r.link.paired).catch(() => false); r = resolve(host) }
-    return r?.fp && r.host ? addrOf(r.link, r.host) : null
+    if (!resolve(host)) return null
+    const r = await target(host)
+    return r.fp && r.host ? addrOf(r.link, r.host) : null
   }
   /**
    * A lease request to a linked machine, about one of its resources (lease-api.js askAuthority). A
@@ -877,31 +974,44 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     if (!a) throw httpErr(400, `"${String(what)}" isn't a resource name`)
     const k = grantKey(kind, a, cfg.host)
     if (forMs === null) {
-      if (!((l.out[k]?.until ?? 0) > now())) throw httpErr(404, `${l.name}${LINK_SUFFIX} may not ${kind === 'lease' ? 'claim' : 'message'} ${a} here anyway`)
+      // (a lease grant that has run out is still revoked: the lease taken under it ends with it)
+      if (!((l.out[k]?.until ?? 0) > now()) && !(kind === 'lease' && l.out[k])) throw httpErr(404, `${l.name}${LINK_SUFFIX} may not ${kind === 'lease' ? 'claim' : 'message'} ${a} here anyway`)
       l.out[k] = { until: 0, updated: now() }
     } else {
-      if (!l.out[k] && Object.keys(pruned(l.out, now())).length >= MAX_GRANTS) throw httpErr(429, `${l.name}${LINK_SUFFIX} has ${MAX_GRANTS} grants: revoke some first`)
+      if (!((l.out[k]?.until ?? 0) > now()) && Object.values(l.out).filter(g => g.until > now()).length >= MAX_GRANTS) throw httpErr(429, `${l.name}${LINK_SUFFIX} has ${MAX_GRANTS} grants: revoke some first`)
       l.out[k] = { until: now() + Math.min(forMs || GRANT_MS, MAX_GRANT_MS), updated: now() }
     }
     save()
     void greet(l, l.paired).catch(() => {})
     return { name: l.name + LINK_SUFFIX, what: a, until: l.out[k].until, grants: grantsOut(l) }
   }
-  /** A link ends: every grant it had is revoked with it, so a link made again starts with none. @param {Link} l */
+  /**
+   * A link ends: every grant it had is revoked with it, so a link made again starts with none, and
+   * what's kept here under its names (leases each way, waits, queued messages) ends too.
+   * @param {Link} l
+   */
   function endLink(l) {
     l.removed = true; l.updated = now(); l.by = me.fp
     for (const k of Object.keys(l.out)) l.out[k] = { until: 0, updated: now() }
     behind.delete(l.net)
     save()
+    ended(l.name)
     void listenAll()
   }
-  /** End a link, for every machine here; the other network is told if it can be reached. @param {unknown} host */
+  /**
+   * End a link, for every machine here, at once; then the other network is told, by the first of its
+   * machines that answers (the one we linked with may have gone).
+   * @param {unknown} host
+   */
   async function remove(host) {
     const l = byName(host)
-    await call(l, l.paired, '/v1/link/bye', {}, 3000).catch(() => {})
     endLink(l)
     log(`ended the link with ${l.name}${LINK_SUFFIX}`)
-    return { name: l.name + LINK_SUFFIX }
+    let told = false
+    for (const fp of targets(l).slice(0, 4)) {
+      if (await call(l, fp, '/v1/link/bye', {}, 3000).then(() => true, () => false)) { told = true; break }
+    }
+    return { name: l.name + LINK_SUFFIX, told }
   }
 
   // ---- shared at home (peers.js carries these in hellos) ----
@@ -925,6 +1035,7 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
       let n = 2
       while (used.has(`${base}-${n}`) || taken(`${base}-${n}${LINK_SUFFIX}`) || order.some(x => x !== l && x.name === `${base}-${n}`)) n++
       log(`two links were called ${l.name}${LINK_SUFFIX}: the newer is now ${base}-${n}${LINK_SUFFIX} (natter links)`)
+      renamed(l.name, `${base}-${n}`)
       l.name = `${base}-${n}`; l.updated = now(); l.by = me.fp
       used.add(l.name)
       any = true
@@ -949,12 +1060,15 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
       }
       const newer = x.updated > l.updated || (x.updated === l.updated && x.by > l.by)
       if (x.id !== l.id) {
-        if (newer) { links.set(x.net, x); behind.delete(x.net); dirty = true }
+        // made again (or ended and made again): the old one's leases and queued messages end with it
+        if (newer) { if (live(l)) ended(l.name); links.set(x.net, x); behind.delete(x.net); dirty = true }
         continue
       }
       if (newer) {
+        if (live(l) && x.removed) ended(l.name)
+        else if (live(l) && x.name !== l.name) renamed(l.name, x.name)
         Object.assign(l, { name: x.name, paired: x.paired, pairedCert: x.pairedCert, at: x.at, updated: x.updated, by: x.by })
-        if (x.removed) l.removed = true; else delete l.removed
+        if (x.removed) { l.removed = true; behind.delete(l.net) } else delete l.removed
         dirty = true
       }
       if (x.key && x.keyAt > l.keyAt) { l.key = x.key; l.keyAt = x.keyAt; dirty = true }
@@ -962,13 +1076,14 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
       if (x.in.updated > l.in.updated) { l.in = x.in; dirty = true }
     }
     dirty = settleNames() || dirty
-    if (dirty) { save(); void listenAll() }
+    if (dirty) { save(false); void listenAll() }
     return dirty
   }
 
   // ---- keeping up ----
   let lastHello = 0
   const timer = setInterval(() => {
+    for (const n of behind) if (!links.get(n) || !live(/** @type {Link} */ (links.get(n)))) behind.delete(n)
     void listenAll()
     if (now() - lastHello >= HELLO_EVERY) { lastHello = now(); void greetAll() }
     else if (behind.size) void greetAll()
@@ -983,6 +1098,18 @@ export function createLinks({ cfg, roster, now = Date.now, log, dht, taken, deli
     get: (/** @type {string} */ net) => links.get(net),
     has: (/** @type {string} */ host) => !!resolve(host),
     hosts: () => [...links.values()].filter(live).flatMap(l => [l.name + LINK_SUFFIX, ...[...copyOf(l.net).members.values()].map(m => addrOf(l, m.host))]),
+    /**
+     * A lease holder at a linked machine, as that network names it (<agent>@<its machine>), by the
+     * name it goes by here; one not of that network is marked as named there.
+     * @param {string} authority @param {string} holder
+     */
+    holderName(authority, holder) {
+      const r = resolve(authority)
+      if (!r) return holder
+      const at = holder.lastIndexOf('@'), h = holder.slice(at + 1)
+      const m = [...copyOf(r.link.net).members.values()].find(x => x.host === h)
+      return m ? `${holder.slice(0, at)}@${addrOf(r.link, m.host)}` : `${holder} (as ${r.link.name}${LINK_SUFFIX} names it)`
+    },
     /** The machine key a linked network's machine proves (the node's identity check). @param {Link} l @param {string} fp */
     keyOf: (/** @type {Link} */ l, /** @type {string} */ fp) => machineKey(l, fp),
     /** For the hellos at home: what we know about links. */
@@ -1027,20 +1154,25 @@ function safeEq(a, b) {
 function httpErr(status, message) { return Object.assign(new Error(message), { status }) }
 
 /**
- * One request over a fresh stream (pairing): TLS on it, then POST /v1/link/pair with what `make`
- * builds from the connection's exporter. The agent runs TLS over the stream it's given and dials nothing.
+ * Requests over a fresh stream (pairing), one connection for all: TLS on it, then each `post` with
+ * what `make` builds from the connection's exporter. The agent runs TLS over the stream it's given and
+ * dials nothing; a request that would go on any other connection fails.
  * @param {import('node:stream').Duplex} stream
- * @param {(ekm: Buffer) => { headers: Record<string, string>, body: object }} make
- * @returns {Promise<{ status: number, data: any, ekm: Buffer }>}
  */
-function pairOut(stream, make) {
-  return new Promise((resolve, reject) => {
-    const agent = new StreamAgent({ keepAlive: false, maxSockets: 1, rejectUnauthorized: false, minVersion: 'TLSv1.3' }, stream)
+function pairOut(stream) {
+  const agent = new StreamAgent({ keepAlive: true, maxSockets: 1, rejectUnauthorized: false, minVersion: 'TLSv1.3' }, stream)
+  /** @type {import('node:tls').TLSSocket | null} the connection the first request made */
+  let conn = null
+  /**
+   * @param {string} p @param {(ekm: Buffer) => { headers: Record<string, string>, body: object }} make
+   * @returns {Promise<{ status: number, data: any, ekm: Buffer }>}
+   */
+  const post = (p, make) => new Promise((resolve, reject) => {
     /** @type {Buffer | null} */
     let ekm = null
     let settled = false
-    const finish = (/** @type {Error | null} */ e, /** @type {any} */ v = null) => { if (settled) return; settled = true; clearTimeout(timer); agent.destroy(); if (e) reject(e); else resolve(v) }
-    const req = https.request({ host: 'localhost', port: 1, servername: '', agent, method: 'POST', path: '/v1/link/pair', timeout: 15_000 }, res => {
+    const finish = (/** @type {Error | null} */ e, /** @type {any} */ v = null) => { if (settled) return; settled = true; clearTimeout(timer); if (e) { agent.destroy(); reject(e) } else resolve(v) }
+    const req = https.request({ host: 'localhost', port: 1, servername: '', agent, method: 'POST', path: p, timeout: 15_000 }, res => {
       let buf = ''
       res.setEncoding('utf8')
       res.on('data', c => { buf += c; if (buf.length > MAX_BODY) { finish(new Error('the other machine\'s answer was too big')); res.destroy() } })
@@ -1049,14 +1181,22 @@ function pairOut(stream, make) {
     })
     const timer = setTimeout(() => { finish(new Error('the other machine didn\'t answer in time')); req.destroy() }, 15_000)
     req.on('error', e => finish(e))
-    req.on('socket', s => s.once('secureConnect', () => {
+    const send = (/** @type {import('node:tls').TLSSocket} */ t) => {
       try {
-        ekm = exporterOf(/** @type {import('node:tls').TLSSocket} */ (s))
+        if (conn && t !== conn) throw new Error('the connection was lost')
+        conn = t
+        ekm = exporterOf(t)
         const { headers, body } = make(ekm)
         const text = JSON.stringify(body)
         for (const [k, v] of Object.entries({ ...headers, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) })) req.setHeader(k, v)
         req.end(text)
       } catch (e) { req.destroy(/** @type {Error} */ (e)) }
-    }))
+    }
+    req.on('socket', s => {
+      const t = /** @type {import('node:tls').TLSSocket} */ (s)
+      if (conn) return send(t)                       // the same connection, kept: TLS is up
+      t.once('secureConnect', () => send(t))
+    })
   })
+  return { post, close: () => agent.destroy() }
 }

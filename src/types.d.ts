@@ -24,6 +24,7 @@ export interface Config {
   dht: boolean
   /** DHT bootstrap nodes ("host:port"); empty: HyperDHT's public ones. */
   dhtBootstrap: string[]
+  dhtBootstrapGiven?: boolean
   /** Addresses to publish on the DHT instead of the ones found ("ip:port"). */
   dhtAddrs: string[]
   /** Blind relays (HyperDHT keys, hex) to pair through when no hole can be punched. */

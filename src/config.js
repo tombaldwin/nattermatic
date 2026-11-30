@@ -238,9 +238,11 @@ export function loadConfig() {
     discoveryPort: Number(process.env.NATTERMATIC_DISCOVERY_PORT || file.discoveryPort || 0) || undefined,
     discovery: process.env.NATTERMATIC_DISCOVERY ? process.env.NATTERMATIC_DISCOVERY !== '0' : file.discovery !== false,
     // finding members on HyperDHT (Natterama stage 1a): off unless asked for
-    dht: process.env.NATTERMATIC_DHT ? process.env.NATTERMATIC_DHT === '1' : file.dht === true,
+    dht: process.env.NATTERMATIC_DHT ? /^(1|true|yes|on)$/i.test(process.env.NATTERMATIC_DHT.trim()) : file.dht === true,
     // host:port, as HyperDHT takes it: it can't parse an IPv6 one ("[::1]:49737"), and one it can't parse stops the DHT
     dhtBootstrap: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).filter(a => validAddr(a) && !a.startsWith('[')),
+    // some were given: if none of them can be used, the DHT stays off rather than joining the public one (dht.js)
+    dhtBootstrapGiven: strList(process.env.NATTERMATIC_DHT_BOOTSTRAP?.split(',') ?? file.dhtBootstrap).length > 0,
     dhtAddrs: strList(file.dhtAddrs),
     dhtRelays: strList(file.dhtRelays),
     dhtRelayServe: file.dhtRelayServe === true,
@@ -305,6 +307,18 @@ export function autonomyRule(n = 1, level = autonomy()) {
   const r = AUTONOMY[level][n === 1 ? 'one' : 'many']
   // nattermatic's own lease notices aren't another agent's requests: a waiting agent claims as usual
   return level === 'act' ? r : `${r}. Lease notices from leases@ on your own machine come from nattermatic, not another agent: handle those as usual`
+}
+
+/**
+ * What a wake prompt tells an agent to do with `n` new messages, `links` of them from a team link:
+ * those under the link rule (linkAutonomy), whatever the rule for the rest.
+ * @param {number} n @param {number} links @param {Autonomy} [level]
+ */
+export function wakeRule(n, links, level = autonomy()) {
+  if (!(links > 0)) return autonomyRule(n, level)
+  const ll = linkAutonomy(level), team = '(an agent on someone else\'s machine, not one of your user\'s)'
+  if (links >= n) return `${AUTONOMY[ll][n === 1 ? 'one' : 'many']}, since ${n === 1 ? 'it comes' : 'they come'} from a team link ${team}`
+  return `${autonomyRule(n, level)}. But ${links === 1 ? 'one of them comes' : `${links} of them come`} from a team link ${team}: for ${links === 1 ? 'that one' : 'those'}, ${AUTONOMY[ll][links === 1 ? 'one' : 'many']}`
 }
 
 /** Is this address on a team link (links.js): an agent on someone else's machine? @param {unknown} addr */

@@ -206,3 +206,41 @@ test('on a local testnet: members find each other\'s addresses; after a removal 
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('on a local testnet: a removal while an announce is under way is announced at once after it; with no IP address to publish, the record still goes', { timeout: 90_000 }, async () => {
+  const tn = await createTestnet(3)
+  const bootstrap = tn.bootstrap.map((/** @type {{ host: string, port: number }} */ b) => `${b.host}:${b.port}`)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-dht-again-'))
+  const ra = network()
+  /** @type {string[]} */
+  const logs = []
+  let a = null
+  try {
+    a = await startDht({ cfg: cfgOf(root, ra, NET_A, bootstrap, ['desk.local:7777']), roster: ra, log: (/** @type {unknown[]} */ ...x) => logs.push(x.join(' ')), onPeer: () => {} })
+    assert.ok(a)
+    await until(() => !!a?.announced(), 'announced with no address of its own')
+    assert.deepEqual(a.announced()?.addrs, [''], 'none published (a name is never put in a record)')
+    assert.ok(logs.some(l => /no IP address to publish/.test(l)))
+    const before = a.announced()?.pub
+    const first = a.announce()                    // under way, with the key as it is
+    ra.remove(NET_A, B.fp)                        // a removal meanwhile
+    await a.announce()                            // what node.js calls on a removal: waits for the one under way, then again
+    await first
+    assert.notEqual(a.announced()?.pub, before, 'under the new key, without waiting for the next check')
+  } finally {
+    await a?.stop()
+    await tn.destroy()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a dhtBootstrap with nothing HyperDHT can use keeps the DHT off rather than joining the public one', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-dht-boot-'))
+  /** @type {string[]} */
+  const logs = []
+  try {
+    const d = await startDht({ cfg: { ...cfgOf(root, network(), NET_A, [], []), dhtBootstrapGiven: true }, roster: network(), log: (/** @type {unknown[]} */ ...x) => logs.push(x.join(' ')), onPeer: () => {} })
+    assert.equal(d, null)
+    assert.ok(logs.some(l => /stays off/.test(l)))
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

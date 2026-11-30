@@ -270,7 +270,7 @@ export class Local {
    * Wait for news for the session owned by one of `pids` (and, given `cwd`, working in that folder).
    * null: there's no such session (yet).
    * @param {number[]} pids @param {string} [cwd]
-   * @returns {Promise<{ event: string, name?: string, count?: number } | null>}
+   * @returns {Promise<{ event: string, name?: string, count?: number, links?: number } | null>}
    */
   async wakeWait(pids, cwd) {
     let res

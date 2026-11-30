@@ -1,7 +1,7 @@
 // The node's local sessions: each connected agent's event stream, the messages offered to it and not
 // yet acknowledged, and the wait behind `natter wake` that wakes an idle session when one arrives.
 // Messages themselves are in the store; this only decides what each session is shown, and when.
-import { NODE_NAMES } from './config.js'
+import { NODE_NAMES, fromLink } from './config.js'
 
 const PUMP_WINDOW = 256                // messages a session may hold unacknowledged: the rest wait here
 const PUMP_BUFFER = 1 << 20            // bytes waiting for a session to read before we stop writing
@@ -74,7 +74,9 @@ export function createSessions({ q, msgRow, tx, now, safe, host }) {
     const fresh = [...s.sent].filter(id => !s.notified.has(id))
     if (!fresh.length) return
     for (const id of fresh) s.notified.add(id)
-    sse(s.waiter, 'wake', { name, count: fresh.length })
+    // how many come from a team link: the wake prompt says what to do with those (less than the rest)
+    const links = fresh.filter(id => fromLink(msgRow(String(id))?.from_addr)).length
+    sse(s.waiter, 'wake', { name, count: fresh.length, ...(links ? { links } : {}) })
     s.waiter.end()
     s.waiter = null
   }

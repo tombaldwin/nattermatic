@@ -51,9 +51,13 @@ const OLD_SERVER_MS = 15 * 60_000      // after an epoch change, the last hour's
 const CONN_IDLE_MS = 75_000
 const MAX_CONNECTIONS = 256            // DHT connections taken at once (each member keeps one to us for a minute: tls.js); anyone who sees an announcement can connect (they meet the gate, as at the TCP port)
 const MAX_RELAY_SESSIONS = 32          // relay sessions served at once
-const DIAL_MS = 10_000                 // a hole punch takes a few round trips
+const DIAL_MS = 10_000                 // a hole punch takes a few round trips (DHT_CONNECT_MS counts on these)
 const RELAY_DIAL_MS = 12_000           // ...and pairing through a relay a few more
 const NEEDS_RELAY_MS = 10 * 60_000     // a machine no hole could be punched to is dialled through the relay straight away for this long
+const RELAY_FAILED_MS = 10 * 60_000    // a relay that couldn't pair us is tried after the others for this long
+const RELAYS_TRIED = 2                 // relays one dial tries, in turn
+// how long a dial may take in all: a hole punch, then a relay or two (tls.js gives connecting this much)
+export const DHT_CONNECT_MS = 10_000 + RELAYS_TRIED * 12_000
 const URGENT_GAP = 5_000               // a lookup asked for because a known key stopped answering (a removal moved everyone)
 const LOOKUP_OLD_DKS = 3               // older discovery keys (in grace) looked up, never announced under: for members that missed a removal
 const RELAY_KEY = /^[0-9a-f]{64}$/
@@ -199,7 +203,7 @@ export function toNodeStream(s, idleMs = 0) {
  * @param {{
  *   cfg: import('./types.js').Config,
  *   roster: import('./roster.js').Roster,
- *   onPeer: (p: { fp: string, host: string, addrs: string[], pub: string, relay: string }) => void,
+ *   onPeer: (p: { fp: string, host: string, addrs: string[], pub: string, relay: string, at: number }) => void,
  *   serve?: (conn: Duplex, kind: 'node' | 'pair') => void,
  *   log: (...a: unknown[]) => void,
  *   stats?: ReturnType<typeof import('./stats.js').createStats>,
@@ -215,6 +219,10 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     return null
   }
   const seed = loadSeed(cfg.dir)
+  if (cfg.dhtBootstrapGiven && !cfg.dhtBootstrap?.length) {
+    log('DHT discovery is on, but dhtBootstrap names no node HyperDHT can use (it takes IPv4 host:port), so it stays off: the public DHT is used only when dhtBootstrap is left out')
+    return null
+  }
   const dht = new DHT(cfg.dhtBootstrap?.length ? { bootstrap: cfg.dhtBootstrap } : {})
   const me = cfg.identity
   /** @param {string} route @param {number} out @param {number} back */
@@ -247,11 +255,19 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   }
   /** @type {Map<string, { relay: string, at: number }>} member -> the relay its record named */
   const memberRelays = new Map()
-  /** A relay to pair through if no hole can be punched: a configured one, or one a member runs (not ours). */
-  function pickRelay() {
-    const fresh = [...memberRelays.values()].filter(r => now() - r.at < MAX_AGE_MS).map(r => r.relay)
+  /** @type {Map<string, number>} relay -> when pairing through it last failed */
+  const relayFailed = new Map()
+  /**
+   * Relays to pair through if no hole can be punched, in the order to try them: configured ones, and
+   * ones current members run (not ours, and not a removed machine's), shuffled, those that failed
+   * lately last.
+   */
+  function relays() {
+    const fresh = [...memberRelays].filter(([fp, r]) => roster.members.has(fp) && now() - r.at < MAX_AGE_MS).map(([, r]) => r.relay)
     const all = [...new Set([...(cfg.dhtRelays ?? []).filter(k => RELAY_KEY.test(k)), ...fresh])].filter(k => k !== ownRelay?.publicKey)
-    return all.length ? Buffer.from(all[Math.floor(Math.random() * all.length)], 'hex') : null
+    for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]] }
+    const failed = (/** @type {string} */ k) => now() - (relayFailed.get(k) ?? -Infinity) < RELAY_FAILED_MS ? 1 : 0
+    return all.sort((a, b) => failed(a) - failed(b)).slice(0, RELAYS_TRIED)
   }
 
   // ---- taking connections under our key for the hour ----
@@ -281,7 +297,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
 
   /** @type {{ dk: string, epoch: number, topic: Buffer, keyPair: any, addrs: string } | null} what we announced last */
   let current = null
-  let lastAnnounce = 0
+  let lastAnnounce = 0, lastSeq = 0
   let closed = false
   /** @type {Promise<void> | null} */
   let announcing = null
@@ -293,7 +309,8 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     const keyPair = keyPairFor(epoch, dk)
     const pubIp = typeof dht.host === 'string' && dht.host ? dht.host : null
     const addrs = publishAddrs(cfg, pubIp)
-    if (!addrs.length) return
+    // no address to publish (only names in dhtAddrs, say): the record still says where to dial us on the DHT
+    if (!addrs.length && !noAddrsLogged) { noAddrsLogged = true; log('no IP address to publish on the DHT (dhtAddrs takes IP addresses): members can still reach this machine through the DHT') }
     const prev = current
     const at = now()
     const value = sealRecord({ dk, epoch, net: cfg.net, me, pub: keyPair.publicKey.toString('hex'), addrs, at, relay: ownRelay?.publicKey ?? '' })
@@ -314,7 +331,10 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     }
     await dht.announce(topic, keyPair).finished()
     count('announce')
-    await dht.mutablePut(keyPair, value, { seq: Math.floor(at / 1000) })
+    // seconds, but never less than the last we put: a clock stepped back would otherwise have every
+    // update refused as older than what's there
+    const seq = lastSeq = Math.max(Math.floor(at / 1000), lastSeq + 1)
+    await dht.mutablePut(keyPair, value, { seq })
     count('put', value.length)
     current = { dk, epoch, topic, keyPair, addrs: addrs.join(',') }
     lastAnnounce = at
@@ -322,7 +342,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     // after a removal, nothing is left under a topic the removed machine can still work out
     if (prev && !prev.topic.equals(topic)) {
       try { await dht.unannounce(prev.topic, prev.keyPair) } catch {}
-      try { await dht.mutablePut(prev.keyPair, TOMBSTONE, { seq: Math.floor(at / 1000) + 1 }) } catch {}
+      try { await dht.mutablePut(prev.keyPair, TOMBSTONE, { seq: lastSeq = lastSeq + 1 }) } catch {}
       count('retire')
     }
     // a new discovery key (a removal): every member moves to a new topic and key at about the same
@@ -330,8 +350,26 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     if (prev && prev.dk !== dk) for (const wait of [3_000, 15_000]) setTimeout(() => { if (!closed) void lookupNow() }, wait).unref?.()
     if (!prev || prev.dk !== dk) log(`announced on the DHT (${addrs.length} address${addrs.length === 1 ? '' : 'es'}), and taking connections through it`)
   }
-  /** Announce now unless one is under way. */
-  const announceNow = () => announcing ??= announce().catch(e => log('DHT announce failed:', errMsg(e))).finally(() => { announcing = null })
+  let noAddrsLogged = false, again = false
+  /**
+   * Announce now, or again once the one under way is done if the discovery key changed meanwhile (it
+   * read the old one). After a removal, servers under an older key stop at once: the removed machine
+   * may know it.
+   */
+  function announceNow() {
+    if (server && heldDk && heldDk !== roster.dk) {
+      void server.close().catch(() => {}); server = null; serverKey = ''
+      for (const r of retiring) { retiring.delete(r); void r.close().catch(() => {}) }
+    }
+    if (announcing) { again = true; return announcing }
+    announcing = (async () => {
+      do {
+        again = false
+        await announce().catch(e => log('DHT announce failed:', errMsg(e)))
+      } while (again && !closed && current?.dk !== roster.dk)
+    })().finally(() => { announcing = null })
+    return announcing
+  }
 
   /** Re-announce when the epoch, the discovery key or our addresses change, and before the last one expires. */
   function check() {
@@ -354,7 +392,8 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
   let soon = null
 
   /**
-   * Look up every epoch near now; returns how many member records were found. Under the newest key, and
+   * Look up every epoch near now; returns how many members' records were found (a member's records
+   * in two epochs count once). Under the newest key, and
    * also under the older ones still in their grace (at most LOOKUP_OLD_DKS): nothing of ours is ever
    * published under those, but a member that missed a removal still announces under one, and this is how
    * it's found and brought up to date. (What the removed machine announces there names no member and is
@@ -365,7 +404,8 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     if (!newest || closed) return 0
     lastLookup = now()
     foundNow = []
-    let found = 0
+    /** @type {Set<string>} */
+    const found = new Set()
     const dks = [newest, ...roster.gateDks(now()).filter(k => k !== newest).reverse().slice(0, LOOKUP_OLD_DKS)]
     for (const dk of dks) for (const epoch of epochsAt(now())) {
       const topic = topicFor(dk, epoch)
@@ -393,7 +433,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
           if (!Buffer.isBuffer(buf)) continue
           const rec = openRecord({ dk, epoch, net: cfg.net, pub, buf, member: fp => roster.members.get(fp), self: me.fp, now: now() })
           if (!rec) { if (buf.length > 1) count('rejected'); continue }
-          found++
+          found.add(rec.fp)
           count('found')
           foundNow.push(`${rec.host} ${rec.addrs.join(',')}`)
           if (rec.relay) memberRelays.set(rec.fp, { relay: rec.relay, at: now() }); else memberRelays.delete(rec.fp)
@@ -404,7 +444,7 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     const sig = foundNow.sort().join(';')
     gap = sig === foundWas ? Math.min(gap * 2, LOOKUP_EVERY) : LOOKUP_GAP
     foundWas = sig
-    return found
+    return found.size
   }
   /** Look up now unless one is under way. */
   const lookupNow = () => looking ??= lookup().catch(e => { log('DHT lookup failed:', errMsg(e)); return 0 }).finally(() => { looking = null })
@@ -470,27 +510,39 @@ export async function startDht({ cfg, roster, onPeer, serve, log, stats, now = D
     if (!RELAY_KEY.test(pub)) throw new Error('bad DHT key')
     // a node that hasn't bootstrapped yet finds no one (a link made right after starting, say)
     try { await dht.fullyBootstrapped() } catch {}
-    const relay = pickRelay()
-    const relayFirst = relay && now() - (needsRelay.get(pub) ?? -Infinity) < NEEDS_RELAY_MS
-    try {
-      return await connectOnce(pub, relayFirst ? relay : null)
-    } catch (e) {
-      const code = String(/** @type {any} */ (e)?.code)
-      // the member isn't under that key any more (a new hour, or a removal moved everyone): look again soon
-      if (/PEER_NOT_FOUND/.test(code)) { count('dialFailed'); if (home) lookupSoon(true); throw new Error(`could not connect through the DHT: ${code}`) }
-      if (!relay || relayFirst) { count('dialFailed'); throw new Error(`could not connect through the DHT: ${code !== 'undefined' ? code : errMsg(e)}`) }
+    const rs = relays()
+    const relayFirst = rs.length > 0 && now() - (needsRelay.get(pub) ?? -Infinity) < NEEDS_RELAY_MS
+    if (!relayFirst) {
+      try {
+        return await connectOnce(pub, null)
+      } catch (e) {
+        const code = String(/** @type {any} */ (e)?.code)
+        // the member isn't under that key any more (a new hour, or a removal moved everyone): look again soon
+        if (/PEER_NOT_FOUND/.test(code)) { count('dialFailed'); if (home) lookupSoon(true); throw new Error(`could not connect through the DHT: ${code}`) }
+        if (!rs.length) { count('dialFailed'); throw new Error(`could not connect through the DHT: ${code !== 'undefined' ? code : errMsg(e)}`) }
+      }
     }
-    // found, but no hole could be punched: through the relay
-    try {
-      const conn = await connectOnce(pub, relay)
-      needsRelay.set(pub, now())
-      if (needsRelay.size > 1000) for (const k of [...needsRelay.keys()].slice(0, 500)) needsRelay.delete(k)
-      return conn
-    } catch (e) {
-      count('dialFailed')
-      throw new Error(`could not connect through the DHT, directly or through a relay: ${/** @type {any} */ (e)?.code || errMsg(e)}`)
+    // found, but no hole could be punched (now, or lately): through a relay, the next if one fails
+    /** @type {unknown} */
+    let last
+    for (const r of rs) {
+      try {
+        const conn = await connectOnce(pub, Buffer.from(r, 'hex'))
+        relayFailed.delete(r)
+        needsRelay.set(pub, now())                 // (again after a relay-first success: still no hole, as far as we know)
+        if (needsRelay.size > 1000) for (const k of [...needsRelay.keys()].slice(0, 500)) needsRelay.delete(k)
+        return conn
+      } catch (e) {
+        last = e
+        if (/PEER_NOT_FOUND/.test(String(/** @type {any} */ (e)?.code))) break
+        relayFailed.set(r, now())
+        if (relayFailed.size > 100) for (const k of [...relayFailed.keys()].slice(0, 50)) relayFailed.delete(k)
+      }
     }
+    count('dialFailed')
+    throw new Error(`could not connect through the DHT, ${relayFirst ? '' : 'directly or '}through a relay: ${/** @type {any} */ (last)?.code || errMsg(last)}`)
   }
+
 
   /** @type {Set<any>} servers listen() started (team links, pairing: links.js) */
   const extra = new Set()

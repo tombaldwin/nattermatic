@@ -35,22 +35,28 @@ function machine(id, roster, host) {
   /** @type {any[]} */
   const delivered = []
   let t = Date.now(), changes = 0
+  /** @type {{ isLink: (h: string) => boolean, to: ((h: string) => string) | null }[]} what linkChanged was told */
+  const tidied = []
+  /** @type {any} */
   const dht = { listen: async () => async () => {}, keyPair: (/** @type {Buffer} */ s) => ({ publicKey: s }), dial: async () => { throw new Error('no DHT here') } }
   const links = createLinks({
     cfg: /** @type {any} */ ({ dir, identity: id, host, net: roster.net }), roster,
     now: () => t, log: () => {}, dht: () => dht, taken: h => h === 'home.link' || h === 'a2.local.link',
     deliverIn: u => { delivered.push(u); return 'queued' }, changed: () => { changes++ },
+    linkChanged: (isLink, to) => { tidied.push({ isLink, to }) },
   })
-  return { links, dir, roster, delivered, advance: (/** @type {number} */ ms) => { t += ms }, now: () => t, changes: () => changes }
+  return { links, dir, roster, delivered, tidied, dht, advance: (/** @type {number} */ ms) => { t += ms }, now: () => t, changes: () => changes }
 }
 
 /** b (of their network) comes to a's pairing with `code`: what a answers. */
-function pairFrom(/** @type {ReturnType<typeof machine>} */ a, /** @type {string} */ code, o = {}, r = theirs()) {
+function pairFrom(/** @type {ReturnType<typeof machine>} */ a, /** @type {string} */ code, o = {}, r = theirs(), confirm = true) {
   const ekm = crypto.randomBytes(32), { auth } = codeKeys(code)
   const id = crypto.randomBytes(16).toString('base64url')
   const body = { v: 3, fp: B.fp, cert: B.cert, sig: proveAuth(B.key, 'client', ekm), net: r.net, records: r.linkView().records, id, grants: [{ agent: 'hal', host: 'b.local', until: a.now() + 3600_000 }], ...o }
   const p = a.links.pairProof(sockOf(ekm), codeProof(auth, 'client', ekm))
-  return { ekm, auth, id, theirRoster: r, out: p ? a.links.pairIn(p, body) : null }
+  const res = p ? a.links.pairIn(p, body) : null
+  if (res && confirm) res.commit()                // b checked the answer and said so (POST /v1/link/pair-confirm)
+  return { ekm, auth, id, theirRoster: r, out: /** @type {any} */ (res?.body ?? null), commit: res?.commit }
 }
 
 test('a code: a number and three words; typed with spaces or capitals it is the same code', () => {
@@ -121,10 +127,21 @@ test('pairing: the right code links the two networks; a wrong one ends every pai
   assert.deepEqual(l.in.map(g => g.address), ['hal@b.bob.link'])
   assert.equal(l.host, undefined)
 
-  // the same network again, a name in use, one of ours, or a member list that doesn't have the machine
+  // the same network again: a pairing proved by a code replaces the link (one side may have lost the other's bye)
   const { code: c3 } = await a.links.start({ name: 'bob2' })
-  assert.equal(pairFrom(a, c3).out, null, 'already linked')
-  await assert.rejects(a.links.start({ name: 'bob' }), /already a link called bob\.link/)
+  const again = pairFrom(a, c3)
+  assert.ok(again.out, 'linked again')
+  assert.deepEqual(a.links.list().map(x => x.name), ['bob2.link'], 'the new link replaces the old')
+  // not made until the other side confirms (on the same connection)
+  const { code: c5 } = await a.links.start({ name: 'bob3' })
+  const w5 = a.links.wait(c5)
+  const unconfirmed = pairFrom(a, c5, {}, theirs(), false)
+  assert.ok(unconfirmed.out && unconfirmed.commit)
+  assert.deepEqual(a.links.list().map(x => x.name), ['bob2.link'], 'nothing made before the other side says it has the link')
+  unconfirmed.commit?.()
+  assert.equal(/** @type {any} */ (await w5).name, 'bob3.link')
+  // a name in use, one of ours, or a member list that doesn't have the machine
+  await assert.rejects(a.links.start({ name: 'bob3' }), /already a link called bob3\.link/)
   await assert.rejects(a.links.start({ name: 'home' }), /machine on this network/)
   const b = machine(B, theirs(), 'b.local')
   const { code: c4 } = await b.links.start({ name: 'x' })
@@ -284,7 +301,9 @@ test('two links given one name on two machines of ours: the one made first keeps
   const C = newIdentity(), rc = Roster.genesis(C, 'c.local')
   const ekm = crypto.randomBytes(32), { auth } = codeKeys(c2)
   const pr = a2.links.pairProof(sockOf(ekm), codeProof(auth, 'client', ekm))
-  assert.ok(pr && a2.links.pairIn(pr, { v: 3, fp: C.fp, cert: C.cert, sig: proveAuth(C.key, 'client', ekm), net: rc.net, records: rc.linkView().records, id: crypto.randomBytes(16).toString('base64url') }))
+  const made2 = pr && a2.links.pairIn(pr, { v: 3, fp: C.fp, cert: C.cert, sig: proveAuth(C.key, 'client', ekm), net: rc.net, records: rc.linkView().records, id: crypto.randomBytes(16).toString('base64url') })
+  assert.ok(made2)
+  made2.commit()
   a.links.merge(a2.links.state()); a2.links.merge(a.links.state())
   a.links.merge(a2.links.state())
   assert.deepEqual(a.links.list().map(l => l.name).sort(), ['bob-2.link', 'bob.link'])
@@ -341,7 +360,9 @@ test('lease grants: a linked machine may claim only a resource it was allowed, h
   const { code } = await links.start({ name: 'bob', resources: ['testdb'] })
   const ekm = crypto.randomBytes(32), { auth } = codeKeys(code), r = theirs(), id = crypto.randomBytes(16).toString('base64url')
   const p = links.pairProof(sockOf(ekm), codeProof(auth, 'client', ekm))
-  assert.ok(p && links.pairIn(p, { v: 3, fp: B.fp, cert: B.cert, sig: proveAuth(B.key, 'client', ekm), net: r.net, records: r.linkView().records, id, grants: [{ kind: 'lease', agent: 'cache', host: 'b.local', until: Date.now() + 3600_000 }] }))
+  const made = p && links.pairIn(p, { v: 3, fp: B.fp, cert: B.cert, sig: proveAuth(B.key, 'client', ekm), net: r.net, records: r.linkView().records, id, grants: [{ kind: 'lease', agent: 'cache', host: 'b.local', until: Date.now() + 3600_000 }] })
+  assert.ok(made)
+  made.commit()
   const l = /** @type {any} */ (links.get(r.net))
   assert.deepEqual(links.list()[0].out.map(g => [g.kind, g.agent, g.host]), [['lease', 'testdb', 'a.local']])
   assert.deepEqual(links.list()[0].in.map(g => [g.kind, g.address]), [['lease', 'cache@b.bob.link']], 'what they let us claim, to show')
@@ -361,4 +382,87 @@ test('lease grants: a linked machine may claim only a resource it was allowed, h
   assert.equal(links.linkOfHolder('b2.local'), null)
   assert.throws(() => links.grant('bob.link', '@@', 0, 'lease'), /isn't a resource name/)
   await links.stop()
+})
+
+test('a machine of a link not in our copy: their list is fetched first; if it can\'t be had, that\'s to try again, not a refusal', async () => {
+  const ra = ours()
+  const a = machine(A, ra, 'a.local'), a2 = machine(A2, ra, 'a2.local')
+  const { code } = await a.links.start({ name: 'bob', agents: ['gus'] })
+  pairFrom(a, code)
+  a2.links.merge(a.links.state())                 // a2 knows the link, and has no copy of their list
+  const env = { id: 'm1', from: 'gil@a2.local', to: 'hal@b2.bob.link', body: 'x', sent_at: a2.now(), expires_at: a2.now() + 60_000 }
+  await assert.rejects(a2.links.send('b2.bob.link', [env]), (/** @type {any} */ e) => e.status === 503, 'unreachable: tried again later')
+  // a has a copy: a machine it lacks is looked for again (at most once a minute), then refused with the ones it has
+  await assert.rejects(a.links.send('zz.bob.link', [env]), (/** @type {any} */ e) => e.status === 404 && /its machines are b\.bob\.link, b2\.bob\.link/.test(e.message))
+})
+
+test('the short form, once the machine we linked with has left their network, reaches the one of theirs that joined first; unlink tells the next that answers', async () => {
+  const { a, l, p } = await linked()
+  p.theirRoster.remove(B, B2.fp)                  // (b2 can't be removed by b's later machines; remove b2 to change the list)
+  const r2 = p.theirRoster
+  const C2 = newIdentity()
+  r2.add(B, 'c2.local', C2.cert)
+  a.links.handle(l, '', '/v1/link/roster', { records: r2.linkView().records })
+  // pretend we paired with b2, which has gone
+  l.paired = B2.fp
+  /** @type {string[]} */
+  const dialled = []
+  a.dht.dial = async (/** @type {any} */ pub) => { dialled.push(String(pub)); throw new Error('no DHT here') }
+  const leaseTo = await a.links.lease('bob.link', { op: 'check', resource: 'db' }).catch((/** @type {any} */ e) => e)
+  assert.notEqual(leaseTo?.status, 404, 'the short form still names a machine of theirs: b, the first to join')
+  // unlink: ended here at once, whether or not any of theirs answers, and each is tried in turn
+  const out = await a.links.remove('bob.link')
+  assert.equal(out.told, false)
+  assert.equal(a.links.list().length, 0)
+  assert.ok(a.tidied.some(x => x.to === null && x.isLink('b.bob.link') && x.isLink('bob.link') && !x.isLink('b.bobby.link')), 'what was kept under its names ends with it')
+})
+
+test('renamed, ended or made again, by another machine of ours: what\'s kept under the old name follows it or ends; learnt changes don\'t start a hello round', async () => {
+  const { a, a2, l } = await linked()
+  a2.links.merge(a.links.state())
+  const before = a2.changes()
+  a.advance(1000)
+  // a renames it (two links with one name, say): a2 takes the new name, and moves what it keeps
+  l.name = 'robert'; l.updated = a.now()
+  a2.advance(2000)
+  a2.links.merge(a.links.state())
+  assert.equal(a2.changes(), before, 'learnt from another machine: no round of its own')
+  const ren = a2.tidied.find(x => x.to)
+  assert.ok(ren && ren.to?.('b.bob.link') === 'b.robert.link' && ren.isLink('bob.link'))
+  // ended on a: ended on a2, and what a2 kept under its names ends with it
+  a.advance(1000)
+  await a.links.remove('robert.link')
+  a2.links.merge(a.links.state())
+  assert.ok(a2.tidied.some(x => x.to === null && x.isLink('b.robert.link')))
+})
+
+test('grants in force are never pushed out by ended ones, and a grant is kept as given whatever this machine\'s clock says', async () => {
+  const { a, a2, l } = await linked()
+  for (let i = 0; i < 300; i++) l.out[`old${i}@a.local`] = { until: 0, updated: a.now() - i }
+  a.links.grant('bob.link', 'tom', 0)
+  assert.ok(a.links.list()[0].out.some(g => g.agent === 'tom'), 'the new grant is kept')
+  assert.ok(a.links.list()[0].out.some(g => g.agent === 'gus'), 'and the one from pairing')
+  // a 90-day grant made on a machine whose clock is ahead: another with a slower clock holds it the same
+  a.advance(3600_000)
+  a.links.grant('bob.link', 'zed', 90 * 86400_000)
+  a2.links.merge(a.links.state())
+  assert.equal(a2.links.digest(), a.links.digest())
+})
+
+test('links.json from another network (this machine was in it before) is not this one\'s', () => {
+  const ra = ours(), dir = tmp()
+  fs.writeFileSync(path.join(dir, 'links.json'), JSON.stringify({ net: 'another-network-id-0000000000', links: [{ net: theirs().net, id: crypto.randomBytes(16).toString('base64url'), name: 'bob', paired: B.fp, pairedCert: B.cert, at: 1, updated: 1, by: '', key: '', keyAt: 0, out: {}, in: { list: [], updated: 0 } }] }))
+  const links = createLinks({ cfg: /** @type {any} */ ({ dir, identity: A, host: 'a.local', net: ra.net }), roster: ra, log: () => {}, dht: () => null, taken: () => false, deliverIn: () => 'queued' })
+  assert.equal(links.list().length, 0)
+  links.stop()
+})
+
+test('their key: our checked copy\'s, even over a hint dated later (concurrent removals there)', async () => {
+  const { a, a2, l, p } = await linked()
+  const ekm = crypto.randomBytes(32)
+  // a2 is told of a key dated later than the one in a's copy: a keeps using its copy's, and corrects a2
+  const x = /** @type {any} */ (JSON.parse(JSON.stringify(a.links.state())))[0]
+  x.key = dkHash(newIdentity().fp.padEnd(43, 'A').slice(0, 43) + '='); x.keyAt = a.now() + 5000
+  a.links.merge([x])
+  assert.ok(a.links.gate(ekm, gateTags([keyBetween(l.id, a.roster, p.theirRoster)], ekm)), 'still the key from our copy')
 })

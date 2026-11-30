@@ -293,3 +293,12 @@ test('mail queued under a name while two machines claim it waits, then goes to t
   assert.deepEqual(calls.map(c => [c.host, c.body.mine]), [['b.test', ['m1']]])
   db.close()
 })
+
+test('a message from a team link with times no store can keep, or a body grown past the limit by its NULs, is refused', () => {
+  const n = node()
+  const u = (/** @type {Record<string, unknown>} */ extra) => /** @type {any} */ ({ id: crypto.randomUUID(), from: 'hal@b.bob.link', to: 'bob@a.test', body: 'hi', sent_at: n.now(), expires_at: n.now() + 60_000, ...extra })
+  assert.ok(['queued', 'live'].includes(String(n.messages.acceptLinked(u({})))), 'an ordinary one is taken')
+  assert.equal(n.messages.acceptLinked(u({ sent_at: 9e15, expires_at: 9e15 })), null, 'a time far in the future: refused, not stored')
+  assert.equal(n.messages.acceptLinked(u({ sent_at: -1 })), null)
+  assert.equal(n.messages.acceptLinked(u({ body: '\0'.repeat(30_000) })), null, 'each NUL becomes three bytes: 30,000 of them are over the limit')
+})

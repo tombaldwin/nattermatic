@@ -436,3 +436,61 @@ test('a list made just as a lease runs out shows the hold for the next in line, 
   tick(MIN + 5000)
   assert.deepEqual(L.list().map(l => [l.holder, l.kind]), [['w1@a.test', 'reserved']])
 })
+
+test('a renewal refused by an answering machine waits before that lease is asked about again, but its other leases are not held up', async () => {
+  const { L, sessions, tick } = setup()
+  sessions.set('gus', { token: 'tok', owner: 0, lastActive: 0 })
+  const sid = sessionId('tok')
+  L.noteHeld('b.test', 'db', session('gus', sid), 30 * MIN)
+  L.noteHeld('b.test', 'cache', session('gus', sid), 30 * MIN)
+  /** @type {string[]} */
+  const asked = []
+  const ask = async (/** @type {string} */ a, /** @type {Record<string, unknown>} */ b) => {
+    asked.push(`${b.resource}`)
+    if (b.resource === 'db') throw Object.assign(new Error('refused'), { status: 502 })
+    return { ok: true }
+  }
+  tick(11 * MIN); sessions.get('gus').lastActive = Date.now() + 1e12
+  await L.renewActive(ask)
+  assert.deepEqual(asked.sort(), ['cache', 'db'])
+  // 15 s later: the refused one waits; nothing else is due
+  asked.length = 0; tick(15_000)
+  await L.renewActive(ask)
+  assert.deepEqual(asked, [], 'a refused renewal is not asked again on the next pass')
+  tick(5 * MIN)
+  await L.renewActive(ask)
+  assert.deepEqual(asked, ['db'], 'but is, a while later')
+})
+
+test('a carry-over that keeps being refused is dropped once the lease would have run out', async () => {
+  const { L, sessions, tick } = setup()
+  L.noteHeld('b.test', 'db', session('gus', 'sid-old-0123456789'), 2 * MIN)
+  sessions.set('gus', { token: 'tok2', owner: 0, lastActive: 0 })     // back under a new id
+  let n = 0
+  const ask = async () => { n++; throw Object.assign(new Error('refused'), { status: 502 }) }
+  for (let i = 0; i < 12; i++) { tick(15_000); await L.renewActive(ask) }
+  assert.equal(L.heldRows().length, 0, 'forgotten after its ttl')
+  assert.ok(n <= 7, `asked ${n} times in 3 minutes`)
+})
+
+test('a team link ended: its agents\' leases here are broken and the next in line told, and what sessions here hold or wait for there is forgotten; renamed: it all follows', () => {
+  const { L, told, sessions } = setup()
+  sessions.set('web', { token: 'tw', owner: 0, lastActive: 0 })
+  assert.ok(L.claim({ resource: 'db', holder: session('hal', 'sid-hal-0123456789', 'b.bob.link') }).ok)
+  assert.ok(!L.claim({ resource: 'db', holder: session('web', sessionId('tw')), notify: true }).ok, 'web waits')
+  assert.ok(L.claim({ resource: 'q', holder: session('hal', 'sid-hal-0123456789', 'b.bob.link') }).ok)
+  L.noteHeld('b.bob.link', 'cache', session('web', sessionId('tw')), 4 * 60 * MIN)
+  L.noteHeld('c.carol.link', 'cache', session('web', sessionId('tw')), 4 * 60 * MIN)
+  const of = (/** @type {string} */ name) => (/** @type {string} */ h) => h === `${name}.link` || h.endsWith(`.${name}.link`)
+  // renamed: bob -> bob-2
+  L.linkChanged(of('bob'), h => h.replace(/bob\.link$/, 'bob-2.link'))
+  assert.equal(L.current('db')?.holder_host, 'b.bob-2.link')
+  assert.deepEqual(L.heldRows().map(h => h.authority).sort(), ['b.bob-2.link', 'c.carol.link'])
+  // ended
+  told.length = 0
+  L.linkChanged(of('bob-2'), null)
+  assert.equal(L.current('q'), null)
+  assert.equal(L.current('db')?.holder_name, 'web', 'held for web, next in line')
+  assert.ok(told.some(t => t.to === 'web@a.test'), 'and web is told')
+  assert.deepEqual(L.heldRows().map(h => h.authority), ['c.carol.link'], 'only the other link\'s lease is still held')
+})

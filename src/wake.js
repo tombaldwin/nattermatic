@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { autonomyRule, homeDir, loadConfig } from './config.js'
+import { wakeRule, homeDir, loadConfig } from './config.js'
 import { Local, StaleError } from './local.js'
 import { isPrintFlag } from './claude.js'
 
@@ -83,8 +83,8 @@ export function interactive(args, tty, env = process.env) {
   return !!tty && !/^[?-]+$/.test(tty.trim())
 }
 
-/** @param {number} n @param {string} name */
-export const wakeText = (n, name) => `This session is on the nattermatic agent network as ${name}, and ${n === 1 ? 'a new message has' : `${n} new messages have`} arrived from another agent. Read ${n === 1 ? 'it' : 'them'} now with the mcp__nattermatic__inbox tool (load it with ToolSearch if it isn't listed), then ${autonomyRule(n)}.`
+/** @param {number} n @param {string} name @param {number} [links] how many of them come from a team link */
+export const wakeText = (n, name, links = 0) => `This session is on the nattermatic agent network as ${name}, and ${n === 1 ? 'a new message has' : `${n} new messages have`} arrived from another agent. Read ${n === 1 ? 'it' : 'them'} now with the mcp__nattermatic__inbox tool (load it with ToolSearch if it isn't listed), then ${wakeRule(n, links)}.`
 
 export async function runWake() {
   /** @type {Local} */
@@ -112,12 +112,12 @@ export async function runWake() {
     mark: path.join(homeDir(), `wake-${owner}`),
     wait: () => local.wakeWait(mine),
     // the hook's exit code 2 shows Claude this text, and its turn starts
-    onWake: r => { process.stderr.write(`${wakeText(r.count || 1, r.name || 'this session')}\n`); return 2 },
+    onWake: r => { process.stderr.write(`${wakeText(r.count || 1, r.name || 'this session', r.links || 0)}\n`); return 2 },
     alive: () => alive(owner),
   })
 }
 
-/** @typedef {{ event: string, name?: string, count?: number }} WakeEvent */
+/** @typedef {{ event: string, name?: string, count?: number, links?: number }} WakeEvent */
 
 /** Is process `pid` still running? (One we may not signal, another user's, still counts.) @param {number} pid */
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return /** @type {any} */ (e).code === 'EPERM' } }
