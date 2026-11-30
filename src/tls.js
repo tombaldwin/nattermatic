@@ -30,7 +30,7 @@ export class PinError extends Error {}
  * show a discovery key it holds, and what anything that isn't a node answers.
  */
 export class GateError extends PinError {
-  constructor() { super('the gate did not open: not a nattermatic node, or one that has not heard of the latest removal yet') }
+  constructor() { super('the gate did not open: not a nattermatic node, or this machine or that one has missed removals (one away more than 14 days needs a new invite)') }
 }
 /**
  * The node at the address says it's still starting (it answers every request that way until it's

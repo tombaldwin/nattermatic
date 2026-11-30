@@ -94,9 +94,9 @@ test('no answer in time: a TimeoutError, with why the machine could not be reach
 test('a gate that stays shut is reported as that, not as a different machine answering', async () => {
   const m = await member((p, res) => reply(res, 200), { gate: false })
   try {
-    await assert.rejects(m.peers.call(m.host, 'GET', '/v1/sessions'), (/** @type {any} */ e) => /did not open its gate/.test(e.reason) && /not heard of/.test(e.reason) && !/different machine/.test(e.reason))
+    await assert.rejects(m.peers.call(m.host, 'GET', '/v1/sessions'), (/** @type {any} */ e) => /gate did not open/.test(e.reason) && /missed removals/.test(e.reason) && !/different machine/.test(e.reason))
     assert.deepEqual(m.asked, [], 'nothing past the gate was sent')
-    assert.ok(m.logs.some(l => /cannot reach b\.test: .*did not open its gate/.test(l)), m.logs.join('\n'))
+    assert.ok(m.logs.some(l => /cannot reach b\.test: .*gate did not open/.test(l)), m.logs.join('\n'))
   } finally { m.s.closeAllConnections(); m.s.close() }
 })
 

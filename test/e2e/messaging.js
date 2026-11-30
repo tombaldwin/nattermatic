@@ -234,7 +234,7 @@ await run(async () => {
     tlsImp.on('tlsClientError', () => {})
     await new Promise(r => tlsImp.listen(NODES.b, '127.0.0.1', r))
     let out = await cliAsync('a', 'send', 'bob@b.test', SECRET_BODY)
-    assert.match(out, /b\.test unreachable \(.*did not open its gate/, "a stranger answering 404 is a shut gate")
+    assert.match(out, /b\.test unreachable \(.*gate did not open/, "a stranger answering 404 is a shut gate")
     await stopNode('a'); await startNode('a')            // startup: hello to every member, retry everything
     await sleep(3000)
     await new Promise(r => tlsImp.close(r))

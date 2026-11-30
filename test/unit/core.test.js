@@ -7,7 +7,7 @@ import path from 'node:path'
 import { normHost, sanitizeName, parseAddr, parsePeer, validAddr, errMsg, errCode } from '../../src/config.js'
 import { nodeAction, Local, StaleError } from '../../src/local.js'
 import { PROTO } from '../../src/tls.js'
-import { signEnvelope, verifyEnvelope, sealBeacon, openBeacon, newDiscoveryKey, randomToken, gateTags, gateOk, proveAuth, checkAuth, signRecord } from '../../src/crypto.js'
+import { signEnvelope, verifyEnvelope, sealBeacon, openBeacon, newDiscoveryKey, randomToken, gateTags, tagKeys, gateOk, proveAuth, checkAuth, signRecord } from '../../src/crypto.js'
 import { newIdentity, fingerprint, certDer } from '../../src/cert.js'
 import { Roster, recordBudget, DK_GRACE_MS } from '../../src/roster.js'
 import { invitePrompt } from '../../src/setup.js'
@@ -89,13 +89,20 @@ test('the gate opens for any of the network\'s discovery keys, on that connectio
   assert.ok(!gateOk(dks, ekm, gateTags([newDiscoveryKey()], ekm)), 'another network')
   assert.ok(!gateOk(dks, ekm, undefined) && !gateOk(dks, ekm, 'x'.repeat(1000)))
   assert.ok(!gateTags(dks, ekm).includes(dks[0]) && gateTags(dks, ekm) !== gateTags(dks, crypto.randomBytes(32)), 'tags reveal nothing stable')
-  // a client tags its newest key and its oldest within grace: a server at any key in between holds the oldest
+  // a client tags its newest three keys and its oldest within grace
   const many = Array.from({ length: 12 }, newDiscoveryKey)
-  for (let k = 1; k <= many.length; k++) assert.ok(gateOk(many.slice(0, k), ekm, gateTags(many, ekm)), `a server that stopped at key ${k} of ${many.length}`)
-  assert.ok(gateOk(many, ekm, gateTags(many.slice(0, 1), ekm)), 'a server far ahead of the client')
-  assert.ok(!gateOk(many.slice(0, 3), ekm, gateTags(many.slice(-4), ekm)), 'the newest four alone would not do (what 0.4.x tags)')
-  assert.equal(gateTags(many, ekm).split(',').length, 2)
-  assert.equal(gateTags(many.slice(0, 1), ekm).split(',').length, 1, 'one key: one tag')
+  assert.deepEqual(tagKeys(many, many.slice(2)), [many[11], many[10], many[9], many[2]])
+  assert.deepEqual(tagKeys(many.slice(0, 2), many.slice(0, 2)), [many[1], many[0]], 'no key twice')
+  assert.deepEqual(tagKeys(many.slice(0, 1), many.slice(0, 1)), [many[0]], 'one key: one tag')
+  // a server that stopped at key k holds, of what it got, the ones still in its grace: here, all of them
+  // from index 2 on (the client's grace starts there too). It opens for every k, however many it missed
+  const tags = gateTags(tagKeys(many, many.slice(2)), ekm)
+  for (let k = 3; k <= many.length; k++) assert.ok(gateOk(many.slice(2, k), ekm, tags), `a server whose keys stop at ${k} of ${many.length}`)
+  assert.ok(!gateOk(many.slice(2, 5), ekm, gateTags(many.slice(-4), ekm)), 'the newest four alone would not do (what 0.4.6 tags)')
+  // a server away past the grace period still holds its newest key, which takes it: a few removals behind, it can be reached
+  for (let k = 10; k <= many.length; k++) assert.ok(gateOk([many[k - 1]], ekm, tags), `a server long away, at key ${k}`)
+  assert.ok(gateOk(many, ekm, gateTags([many[0]], ekm)), 'a server far ahead of the client')
+  assert.equal(tags.split(',').length, 4)
 })
 
 test('gate: a machine that missed a burst of removals is still opened by the remover, and opens its gate', () => {
@@ -116,7 +123,13 @@ test('gate: a machine that missed a burst of removals is still opened by the rem
   // the oldest key tagged is well inside the grace window, so a server whose clock is up to an hour ahead still counts it
   r.dkAt[1] = Date.now() - DK_GRACE_MS + 1800_000
   assert.equal(r.gateDks().length, 7, 'the first key still opens this gate for half an hour')
-  assert.deepEqual(r.tagDks(), r.dks.slice(1), 'but is not the one tagged: the next is')
+  assert.deepEqual(r.tagDks(), [...r.dks.slice(-3).reverse(), r.dks[1]], 'but is not the one tagged: the next is')
+  // a machine away longer than the grace period, a removal or two behind, is still reached by the up-to-date ones
+  const away = new Roster({ net: r.net, records: r.records })
+  r.remove(f, ids[6].fp)
+  for (let i = 1; i < r.dkAt.length; i++) r.dkAt[i] = Date.now() - DK_GRACE_MS - 86400_000 * (r.dkAt.length - i)
+  for (let i = 1; i < away.dkAt.length; i++) away.dkAt[i] = r.dkAt[i]
+  assert.ok(gateOk(away.gateDks(), ekm, gateTags(r.tagDks(), ekm)), 'its newest key opens its own gate, and is among the newest three tagged')
 })
 
 test('identity proofs are bound to the connection and to a role', () => {

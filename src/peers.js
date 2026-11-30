@@ -286,9 +286,8 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
       // its node is starting (unproved): not unreachable, and not to be logged as if it were
       if (e instanceof StartingError) throw Object.assign(new StartingError(`${host} at ${target}: its node is starting`), { reason: `${target}: its node is starting` })
       // reason: why the machine can't be reached, without its name (peers shows it next to the name).
-      // A shut gate is what a stranger gets, and what a node gives one: no nattermatic node there, or
-      // a member that hasn't heard of a removal (its key) we have, which catches up when it greets us
-      const reason = e instanceof GateError ? `${target} did not open its gate: no nattermatic node there, or one that has not heard of the latest removal yet`
+      // a shut gate is what a stranger gets: no node there, or one of us is behind on removals
+      const reason = e instanceof GateError ? `${target}: ${e.message}`
         : e instanceof PinError ? `${target} is answered by a different machine (not ${host}'s key)`
         : e instanceof ProtoError ? e.message
         : `${target}: ${errMsg(e)}${netHint(e)}`
@@ -324,7 +323,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     let r
     try {
       r = await authedRequest({ addr, method: 'POST', path: '/v1/hello', body: JSON.stringify(helloBody()), headers: { 'x-agentlink-port': String(cfg.port) }, identity: me, accept, dks: roster.tagDks(now()), timeout }, MAX_REQ)
-    } catch (e) { throw new Error(e instanceof PinError ? `${addr}: not a machine on this network` : `${addr}: ${errMsg(e)}`) }
+    } catch (e) { throw new Error(e instanceof PinError && !(e instanceof GateError) ? `${addr}: not a machine on this network` : `${addr}: ${errMsg(e)}`) }
     if (stats?.on) stats.add('out', '/v1/hello', Buffer.byteLength(JSON.stringify(helloBody())), Buffer.byteLength(r.text))
     const m = roster.members.get(r.peerFp)
     if (!m) throw new Error(`${addr}: not a machine on this network`)

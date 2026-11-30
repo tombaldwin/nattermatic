@@ -19,7 +19,7 @@
 // of that with one record: see replay.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, sha256, carriesKey, linkForm, signLinkForm, verifyLinkForm } from './crypto.js'
+import { signRecord, verifyRecord, newDiscoveryKey, recId, recKey, sha256, carriesKey, linkForm, signLinkForm, verifyLinkForm, tagKeys } from './crypto.js'
 import { fingerprint, certDer } from './cert.js'
 import { normHost, machineName, writeAtomic } from './config.js'
 
@@ -211,8 +211,13 @@ export class Roster {
     return /** @type {string} */ (this.digestIs)
   }
 
-  /** Discovery keys to tag a connection to another member with (gateTags takes the newest and the oldest): the ones in grace with time to spare. */
-  tagDks(now = Date.now()) { return this.gateDks(now + DK_SKEW_MS) }
+  /** Discovery keys to tag a connection to another member with (see tagKeys); "in grace" with time to spare. */
+  tagDks(now = Date.now()) {
+    const cutoff = now + DK_SKEW_MS - DK_GRACE_MS
+    let i = 0
+    while (i < this.dks.length - 1 && !(this.dkAt[i + 1] > cutoff)) i++   // the first key gateDks(now + skew) keeps
+    return tagKeys(this.dks, this.dks.slice(i, i + 1))
+  }
 
   /** May member `by` remove member `fp`? (only machines that joined after it) @param {string} by @param {string} fp */
   canRemove(by, fp) {

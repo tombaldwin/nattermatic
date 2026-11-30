@@ -18,6 +18,7 @@ Also enables nattermatic for every Claude Code account on this machine, and for 
     flags: [
       ['--new-network', 'leave this machine\'s network and start a new one'],
       ['--host <name>', 'the name other machines use for this one (default: its .local name)'],
+      ['--peer <address>', 'another machine to reach at this address, when it can\'t be found on the local network (repeatable)'],
       ['--no-service', 'don\'t install the background service'],
       ['--no-claude', 'don\'t enable nattermatic in Claude Code'],
       ['--no-codex', 'don\'t enable nattermatic in Codex'],

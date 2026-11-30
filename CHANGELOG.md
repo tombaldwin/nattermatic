@@ -43,20 +43,6 @@
   because its session had gone is now told the resource is free, in its inbox, rather than nothing. And
   `natter lease break` meant for a lease that has just run out no longer ends the hold made for the
   next in line, and a list shows that hold rather than the lease with no time left.
-- **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
-  intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
-  machines that started together (a whole network after a power cut, or a scale test) drift apart
-  instead of all greeting every other machine at the same moment, when a message sent then had to
-  wait behind the round. Nothing else about the rounds changes.
-- **Removing several machines at once spreads as fast as removing one.** Each removal replaces the
-  network's discovery key, and a machine opening another's gate showed only its newest four keys, so
-  after four removals in quick succession it could not open the gate of a machine that had heard of
-  none of them: that machine answered as it does a stranger, the remover logged it as "answered by a
-  different machine", and the removals reached it only when it next greeted someone (up to a couple
-  of minutes). A machine now shows its newest key and the oldest it holds that is still within the
-  14-day grace period, which is held by any member that has missed removals since, however many. A
-  removed machine shows nothing it didn't hold already. A gate that stays shut is now logged as that:
-  no nattermatic node at the address, or one that hasn't heard of the latest removal yet.
 - **A change made while a machine is greeting the others gets a greeting round of its own.** Adding,
   removing or compacting started a round only if none was under way; otherwise the change joined the
   round in progress, and machines greeted before it heard only by gossip, a minute or so later. Now
@@ -75,6 +61,27 @@
   claim it in time, everyone still waiting is told at once, as before, so agents that have gone hold
   a resource up for a minute at most. Waiting agents on the machine whose session has gone are passed
   over, and one that releases what is held for it passes it to the next.
+
+## 0.4.7 — 2026-11-29
+
+- **Machines no longer greet everyone on the same beat.** Each node's hello rounds come at random
+  intervals between 1 and 3 minutes (2 on average, as before) instead of exactly every 2 minutes, so
+  machines that started together (a whole network after a power cut, or a scale test) drift apart
+  instead of all greeting every other machine at the same moment, when a message sent then had to
+  wait behind the round. Nothing else about the rounds changes.
+- **Removing several machines at once spreads as fast as removing one.** Each removal replaces the
+  network's discovery key, and a machine opening another's gate showed only its newest four keys, so
+  after four removals in quick succession it could not open the gate of a machine that had heard of
+  none of them: that machine answered as it does a stranger, the remover logged it as "answered by a
+  different machine", and the removals reached it only when it next greeted someone (up to a couple
+  of minutes). A machine now shows its newest three keys and the oldest it holds that is still within
+  the 14-day grace period, which is held by any member that has missed removals since, however many;
+  a machine away longer than that, a removal or two behind, can still be reached and brought up to
+  date, as before. A removed machine shows nothing it didn't hold already. A gate that stays shut is
+  now logged as that (no nattermatic node at the address, or one of the two machines has missed
+  removals), not as a different machine answering, and `natter setup --peer` says so too.
+- **`natter setup --peer <address>` is in the help:** it adds a machine to reach at that address when
+  it can't be found on the local network.
 
 ## 0.4.6 — 2026-11-28
 
