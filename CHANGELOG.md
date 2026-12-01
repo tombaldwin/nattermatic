@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.8 — 2026-12-01
 
 - **A change made while a machine is greeting the others gets a greeting round of its own.** Adding,
   removing or compacting started a round only if none was under way; otherwise the change joined the

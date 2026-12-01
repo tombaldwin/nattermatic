@@ -8,12 +8,12 @@
     "url": "https://github.com/tombaldwin/nattermatic",
     "source": "github"
   },
-  "version": "0.4.7",
+  "version": "0.4.8",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "nattermatic",
-      "version": "0.4.7",
+      "version": "0.4.8",
       "packageArguments": [
         {
           "type": "positional",
