@@ -86,3 +86,16 @@ test('a lease on a machine whose name is two machines\' now can still be release
   await assert.rejects(a.authorityFor('desk.ts.net'), (/** @type {any} */ e) => e.status === 409 && /^b\.test is two machines' name$/.test(e.message))
   assert.equal(await api().a.authorityFor('desk.ts.net'), 'b.test', 'and is b.test\'s while it isn\'t contested')
 })
+
+test('another machine\'s place in line and leaving the line come through, checked', async () => {
+  const { a } = api({ answer: { ok: false, notify: true, place: 3, lease: held } })
+  assert.equal((await a.localLease({ op: 'claim', name: 'web', resource: 'db@b.test', notify: true })).place, 3)
+  for (const place of [0, -1, 1001, 2.5, '3', 1e300]) {
+    const { a: bad } = api({ answer: { ok: false, notify: true, place, lease: held } })
+    assert.equal((await bad.localLease({ op: 'claim', name: 'web', resource: 'db@b.test', notify: true })).place, undefined, `place ${place} dropped`)
+  }
+  const { a: d } = api({ answer: { ok: true, released: false, declined: true } })
+  assert.equal((await d.localLease({ op: 'release', name: 'web', resource: 'db@b.test' })).declined, true)
+  const { a: e } = api({ answer: { ok: true, released: false, declined: 'yes' } })
+  assert.equal((await e.localLease({ op: 'release', name: 'web', resource: 'db@b.test' })).declined, false, 'only true counts')
+})

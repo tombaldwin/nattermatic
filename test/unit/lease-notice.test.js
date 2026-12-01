@@ -13,7 +13,7 @@ import { signEnvelope } from '../../src/crypto.js'
 import { openStore, queries } from '../../src/store.js'
 import { createPeers } from '../../src/peers.js'
 import { createMessages } from '../../src/messages.js'
-import { createLeases, noticeBody } from '../../src/leases.js'
+import { createLeases, noticeBody, TURN_MS, fmtLeft } from '../../src/leases.js'
 import { parseAddr } from '../../src/config.js'
 
 const A = newIdentity(), B = newIdentity()
@@ -88,7 +88,7 @@ test('a notice travels as a message from leases@ the machine that keeps the leas
   assert.deepEqual(a.history('web'), ['leases@a.test'], 'the session\'s history shows the notice, not the message it was written from')
   assert.match(a.inbox('web')[1].body, /^nattermatic: your lease on db@b\.test has ended: it was broken by cli@b\.test\. You no longer hold it.*by a session named web:/)
   assert.equal(a.inbox('api')[1].from_addr, 'leases@a.test')
-  assert.equal(a.inbox('api')[1].body, "nattermatic: db@b.test is free now (web@a.test's lease was broken by cli@b.test), and you're next in line: it's held for you for 60s. Claim it now if you still need it; after that it goes to whoever is next.")
+  assert.equal(a.inbox('api')[1].body, `nattermatic: db@b.test came free (web@a.test's lease was broken by cli@b.test), and as you were first in line you're told first: anyone else waiting is told about ${fmtLeft(TURN_MS)} later, or as soon as you release it. It isn't held for you: claim it if you still need it.`)
   assert.deepEqual(a.pumped, ['web', 'api'])
   // the same envelope again (b didn't get the answer): answered as before, and the notice is not written twice (#8)
   assert.equal(a.messages.accept(sent[0], undefined, undefined, b.me.fp), 'queued')

@@ -35,9 +35,9 @@ await run(async () => {
     // the winner releases it: the one waiting hears, if it asked (s2 asked; s1 may have lost without asking)
     assert.match(await winner.call('release', { resource: 'testdb' }), /^Released/)
     if (loser === s2) {
-      // s2 waited: it is next in line, so the resource is held for it a while, and only it may claim it
-      await pushed(s2, /testdb@a\.test is free now/)
-      assert.equal(spawnSync(EXE, [...PRE, 'lease', 'check', 'testdb@a.test'], { env: envFor('b') }).status, 1, 'held for the one waiting')
+      // s2 waited: first in line, it is told first (nothing is held for it)
+      await pushed(s2, /testdb@a\.test came free .* first in line/)
+      assert.equal(spawnSync(EXE, [...PRE, 'lease', 'check', 'testdb@a.test'], { env: envFor('b') }).status, 0, 'free for anyone meanwhile')
       assert.match(await s2.call('claim', { resource: 'testdb', note: 'seeding' }), /^Claimed testdb@a\.test/)
       assert.match(await s2.call('release', { resource: 'testdb' }), /^Released/)
     }
@@ -70,7 +70,7 @@ await run(async () => {
     assert.match(await gone.call('claim', { resource: 'cache@b.test', note: 'warming' }), /^Claimed/)
     assert.match(await waiter.call('claim', { resource: 'cache@b.test', note: 'me next', notify: true }), /^Not claimed/)
     await gone.close()
-    await pushed(waiter, /cache@b\.test is free now .*its session had gone/)
+    await pushed(waiter, /cache@b\.test came free .*its session had gone/)
     // the holder's notice waits under its name: a session back under it (a restart) hears, and so does
     // a new agent later given the name, which is told which claim it was about (#7)
     const later = await adapter('a', 'lease-gone')
@@ -143,10 +143,10 @@ await run(async () => {
     assert.match(await waiter.call('claim', { resource: 'queue@b.test', note: 'me next', notify: true }), /^Not claimed/)
     assert.match(cli('b', 'lease', 'break', 'queue@b.test'), /broke queue@b\.test/)
     await pushed(holder, /^nattermatic: your lease on queue@b\.test has ended: it was broken by cli@b\.test\./)
-    await pushed(waiter, /^nattermatic: queue@b\.test is free now \(lease-remote@a\.test's lease was broken by cli@b\.test\)/)
+    await pushed(waiter, /^nattermatic: queue@b\.test came free \(lease-remote@a\.test's lease was broken by cli@b\.test\)/)
     const from = (sess, re) => sess.got.find(m => re.test(m.content)).meta.from
     assert.equal(from(holder, /has ended/), 'leases@a.test', "from the holder's own machine, not the one that keeps the lease")
-    assert.equal(from(waiter, /is free now/), 'leases@a.test')
+    assert.equal(from(waiter, /came free/), 'leases@a.test')
     // the notice came as an ordinary message from leases@b.test, which a's node kept (read, out of sight) and wrote as its own
     const { messages: raw } = await localOf('a').req('GET', '/local/history', undefined, '?name=lease-remote')
     assert.ok(raw.some((/** @type {any} */ m) => m.from === 'leases@a.test' && /^nattermatic: your lease on queue@b\.test has ended/.test(m.body)), 'the notice, in the session\'s history')
@@ -172,7 +172,7 @@ await run(async () => {
     await sleep(500)
     await startNode('a')
     const back = await adapter('a', 'lease-remote-waiter')
-    await pushed(back, /^nattermatic: queue2@b\.test is free now \(cli@b\.test's lease was released\)/)
+    await pushed(back, /^nattermatic: queue2@b\.test came free \(cli@b\.test's lease was released\)/)
     assert.equal(from(back, /queue2/), 'leases@a.test')
     await back.close()
   })

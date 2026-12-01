@@ -69,7 +69,7 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     const needs = body.op === 'claim' || (body.op === 'renew' && flag('ok')) || (body.op === 'release' && !flag('ok'))
     if (needs && !lease) throw httpErr(502, `${auth} gave an answer about ${body.resource} that couldn't be read`)
     return {
-      ok: flag('ok'), renewed: flag('renewed'), released: flag('released'), broken: flag('broken'), same_name: flag('same_name'), notify: flag('notify'), gone: flag('gone'),
+      ok: flag('ok'), renewed: flag('renewed'), released: flag('released'), broken: flag('broken'), same_name: flag('same_name'), notify: flag('notify'), gone: flag('gone'), declined: flag('declined'), full: flag('full'),
       lease,
       ...(Number.isSafeInteger(r?.place) && r.place > 0 && r.place <= 1000 ? { place: r.place } : {}),
       ...(body.op === 'list' ? { host: auth, leases: (Array.isArray(r?.leases) ? r.leases.slice(0, 1000) : []).map((/** @type {unknown} */ l) => cleanLease(l, auth)).filter(Boolean) } : {}),
@@ -88,7 +88,7 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     let parsed = null
     try { parsed = resource && resource.length <= MAX_RESOURCE ? parseResource(resource, cfg.host).name : null } catch {}
     if (!parsed || resource !== parsed) throw httpErr(400, 'bad resource name')
-    if (op === 'check') { const row = leases.current(resource); return { ok: true, lease: row ? leases.view(row) : null } }
+    if (op === 'check') return { ok: true, lease: leases.check(resource) }
     const name = sanitizeName(d.name)
     if (op === 'break') return leases.breakLease({ resource, by: `${name}@${from}` })
     const sid = String(d.sid || '')
@@ -160,13 +160,13 @@ export function leaseApi({ cfg, leases, sessions, now, member, knownPeers, notMe
     // a release is forgotten here whatever happens: if the machine can't be told, the lease runs out
     // (only this holder's own record: a refused release mustn't drop the real holder's)
     if (op === 'release') { try { return { ...(await ask()), resource } } finally { leases.forget(auth, res.name, holder.sid) } }
-    const r = await ask()
+    const r = /** @type {any} */ (await ask())
     if (r.ok && r.lease) {
       if (op === 'claim') leases.noteHeld(auth, res.name, holder, r.lease.ttl_s * 1000)
       else leases.noteRenewed(auth, res.name, holder.sid, r.lease.ttl_s * 1000, holder.name)
     } else if (op === 'renew') leases.forget(auth, res.name, holder.sid)
     // it will be told when the resource is free: a notice from that machine about it is this node's to write
-    else if (op === 'claim' && /** @type {any} */ (r).notify === true) leases.noteInterest(auth, res.name, holder.name)
+    else if (op === 'claim' && r.notify === true) leases.noteInterest(auth, res.name, holder.name)
     return { ...r, resource }
   }
 

@@ -6,13 +6,16 @@
   removing or compacting started a round only if none was under way; otherwise the change joined the
   round in progress, and machines greeted before it heard only by gossip, a minute or so later. Now
   each change starts a round once the one under way has finished (changes made meanwhile share it).
-- **Agents waiting for a lease are served in turn.** When a lease ended, everyone waiting for it was
-  told at once, and they all claimed it again together: one won, and with many waiters some never
-  did. Now only the agent that has waited longest is told, and the resource is held for it for a
-  minute (only it can claim it meanwhile; others asking are told their place in line). If it doesn't
-  claim it in time, everyone still waiting is told at once, as before, so agents that have gone hold
-  a resource up for a minute at most. Waiting agents on the machine whose session has gone are passed
-  over, and one that releases what is held for it passes it to the next.
+- **Agents waiting for a lease hear in turn.** When a lease ended, everyone waiting for it was told
+  at once, and they all claimed it again together: one won, and with many waiters some never did.
+  Now only the agent that has waited longest is told; if it lets the resource go unclaimed for about
+  a minute, the next is told, and after three turns everyone still waiting. Nothing is held for an
+  agent whose turn it is, so scripts, `natter lease run` and `natter lease break` work as before.
+  If someone else claims it during an agent's turn, that agent stays first and hears when the new
+  lease ends (two turns at most). A refused claim says how many are waiting ahead, and whether the
+  line is full. A waiting agent leaves the line by releasing the resource (if it was its turn, the
+  next is told at once), and an agent that gets the lease, whichever way, leaves it too. Only
+  sessions wait. Resources on machines still on 0.4.7 keep telling everyone waiting at once.
 
 ## 0.4.7 — 2026-11-29
 

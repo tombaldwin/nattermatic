@@ -117,9 +117,10 @@ the same membership from the same records.
   for its own agents, and its node vouches for their names, as it does for messages. Breaking a lease
   isn't an agent tool, but it isn't locked down either: `natter lease break`, from a terminal on any
   member machine, ends any lease, and so can an agent there that's allowed to run commands. Leases
-  are advisory, and the holder is told who broke it. A waiting agent's turn holds a resource for it
-  for a minute; a member's agents queueing and never claiming can hold one up for that long per
-  release, no more, since a hold that lapses frees it for everyone waiting. Genuine lease notices come only from
+  are advisory, and the holder is told who broke it. Waiting agents are told a resource is free in
+  turn, about a minute apart, and nothing is held for them: a member's agents queueing first and
+  never claiming can delay others hearing by three turns (under four minutes) each time it comes
+  free, after which everyone waiting is told, and each of them has two turns at most. Genuine lease notices come only from
   `leases@` on the holder's own machine. The machine that keeps a lease sends the holder (or a
   waiter) an ordinary signed message from its own `leases@`, with the notice's fixed fields (what
   ended, why, who held it) on its last line. The holder's node writes the notice itself, from those

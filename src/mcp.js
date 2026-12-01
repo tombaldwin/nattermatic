@@ -223,8 +223,8 @@ export async function runAdapter(cfg, { name, poll = false, channel } = {}) {
         }
         case 'release': {
           const r = await local.req('POST', '/local/lease', { op: 'release', name: myName, resource: String(a.resource ?? ''), takeover: a.takeover === true })
-          return text(r.ok ? (r.released ? `Released ${r.resource}.` : `You didn't hold ${r.resource} (it may have run out or been broken).`)
-            : `Not released: ${r.resource} is held by ${r.lease.holder}${r.same_name ? ' in another session with your name. If that was you before a restart, release it with takeover: true' : ''}.`)
+          return text(r.ok ? (r.released ? `Released ${r.resource}.` : r.declined ? `Out of the line for ${r.resource}: you won't be told when it's free.` : `You didn't hold ${r.resource} (it may have run out or been broken).`)
+            : `Not released: ${r.resource} is held by ${r.lease.holder}${r.same_name ? ' in another session with your name. If that was you before a restart, release it with takeover: true' : ''}.${r.declined ? ' You\'re out of the line for it, and won\'t be told when it\'s free.' : ''}`)
         }
         case 'leases': {
           if (a.resource) {
@@ -365,7 +365,7 @@ export const TOOLS = [
         resource: { type: 'string', description: 'What to claim, e.g. "testdb@laptop.local", "checkout:web-site", "port:5432".' },
         note: { type: 'string', description: 'What you\'re doing with it, shown to anyone who finds it taken (e.g. "running migrations").' },
         minutes: { type: 'number', description: 'How long the lease lasts without being renewed (default 15, at most 240). It\'s renewed while you keep working, up to a hard cap of 4 hours.' },
-        notify: { type: 'boolean', description: 'If it\'s taken, wait in line for it: when your turn comes you get a message, and it\'s held for you for a short while. Claim it again then: it isn\'t handed to you.' },
+        notify: { type: 'boolean', description: 'If it\'s taken, wait in line for it: you get a message when it\'s free, the first waiting first. Claim it again then: it isn\'t handed to you or held for you. The answer says if you can leave the line by releasing it.' },
         takeover: { type: 'boolean', description: 'Take over a lease held under your own name by an earlier session (yours, before a restart). Never for someone else\'s lease.' },
       },
       required: ['resource', 'note'],
@@ -405,7 +405,9 @@ export const TOOLS = [
 /** @param {any} r @param {string} me */
 export function formatClaim(r, me) {
   if (r.ok) return `${r.renewed ? 'Renewed' : 'Claimed'} ${r.resource} for ${me}: ${fmtLeft(r.lease.left_s * 1000)} unless renewed, and ${fmtLeft(r.lease.cap_s * 1000)} at most. In Claude Code and Codex it's renewed while you keep working; otherwise claim it again before it runs out. Release it when you're done.`
-  const why = r.same_name ? ` That's an earlier session with your name: if it was you before a restart, claim with takeover: true.` : ` Don't use it.${r.notify ? ` You'll get a message when it's your turn${r.place > 1 ? ` (${r.place - 1} ahead of you)` : ''}.` : ' Use notify: true to wait in line for it, or ask its holder.'}`
+  const why = r.same_name ? ` That's an earlier session with your name: if it was you before a restart, claim with takeover: true.` : ` Don't use it.${r.notify && r.place ? ` You're in line for it${r.place > 1 ? ` (${r.place - 1} ahead of you)` : ''}: you'll get a message when it's free. Release it to leave the line.`
+    // a machine before 0.4.8 keeps no line: it tells everyone waiting at once, and a waiter can't leave
+    : r.notify ? ' You\'ll get a message when it\'s free (with everyone else waiting: its machine runs an older nattermatic).' : r.full ? ' Too many are waiting for it to wait in line: ask its holder, or try again later.' : ' Use notify: true to wait in line for it, or ask its holder.'}`
   return `Not claimed: ${r.resource} is ${formatLease(r.lease)}.${why}`
 }
 /** @param {string} t */

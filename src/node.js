@@ -146,6 +146,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   const member = host => { const m = roster.byHost.get(host); return m && m.fp !== me.fp ? m : undefined }
   const leases = createLeases({
     db, host: () => cfg.host, dir: cfg.dir, sessions, log,
+    // a machine removed from the network: its agents waiting for a resource here leave the line
+    gone: h => h !== cfg.host && !member(h) && removedHost(h),
     call: (h, m, p, o, opts) => call(h, /** @type {'GET'|'POST'} */ (m), p, /** @type {object | undefined} */ (o), opts),
     // a notice from this machine's node, leases@ here: to a session here it's this node's own words, and
     // wakes the session; to another machine it's a message like any other (queued while it's off, with
