@@ -79,9 +79,14 @@ async function stopNode(n) {
   p.kill('SIGKILL')   // simulate a crash / machine dropping off
   await done
 }
+/** commands started with cliAsync and still running, and adapters still open: a failed step can leave
+ * either behind, and each can start its node again after the group has stopped it */
+const children = new Set(), adapters = new Set()
 function cliAsync(n, ...args) {
-  return new Promise((resolve, reject) => execFile(EXE, [...PRE, ...args], { env: envFor(n), encoding: 'utf8' },
-    (err, out) => err ? reject(err) : resolve(out.trim())))
+  return new Promise((resolve, reject) => {
+    const c = execFile(EXE, [...PRE, ...args], { env: envFor(n), encoding: 'utf8' }, (err, out) => { children.delete(c); err ? reject(err) : resolve(out.trim()) })
+    children.add(c)
+  })
 }
 /** A command expected to fail: its stderr. */
 function cliFails(n, ...args) {
@@ -110,7 +115,8 @@ async function adapter(n, name, poll = false) {
     if (notif.method === 'notifications/claude/channel') got.push({ ...notif.params, body: FRAMED.exec(notif.params.content)?.[2] ?? notif.params.content })
   }
   const call = async (tool, args = {}) => (await client.callTool({ name: tool, arguments: args })).content[0].text
-  return { client, got, call, close: () => client.close(), instructions: client.getInstructions() }
+  adapters.add(client)
+  return { client, got, call, close: () => { adapters.delete(client); return client.close() }, instructions: client.getInstructions() }
 }
 async function waitFor(fn, ms = 8000, what = 'condition') {
   const t = Date.now()
@@ -148,17 +154,22 @@ function outsiderGet(port, p) {
 }
 const curlBin = ['/usr/bin/curl', '/bin/curl'].find(p => fs.existsSync(p)) || 'curl'
 
+/** The PIDs listening on one of this group's ports. @param {number} p */
+function listeners(p) {
+  let pids = ''
+  try { pids = execFileSync('lsof', ['-ti', `tcp:${p}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim() } catch {}
+  return pids.split('\n').filter(Boolean).map(Number)
+}
+const PORTS = [...Object.values(NODES), ...EXTRA_PORTS]
 async function killPorts() {
-  for (const p of [...Object.values(NODES), ...EXTRA_PORTS]) {
-    let pids = ''
-    try { pids = execFileSync('lsof', ['-ti', `tcp:${p}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim() } catch {}
-    for (const pid of pids.split('\n').filter(Boolean)) try { process.kill(Number(pid)) } catch {}
-  }
+  for (const p of PORTS) for (const pid of listeners(p)) try { process.kill(pid) } catch {}
 }
 
 let passed = 0
 async function step(name, fn) {
   process.stdout.write(`- ${name} ... `)
+  // (to check the harness: a group made to fail at this step must still leave nothing running)
+  if (process.env.E2E_FAIL_AT && name.includes(process.env.E2E_FAIL_AT)) throw new Error(`failed on purpose (E2E_FAIL_AT)`)
   await fn()
   passed++
   console.log('ok')
@@ -191,7 +202,15 @@ async function run(steps) {
     process.exitCode = 1
   } finally {
     for (const n of Object.keys(procs)) await stopNode(n)
+    // what a failed step left open would start its node again: adapters (each a process of ours) and
+    // commands still running go first
+    await Promise.race([Promise.allSettled([...adapters].map(c => c.close())), sleep(3000)])
+    for (const c of children) c.kill()
     await killPorts()   // nodes auto-started by adapters and setup are not our children
+    await sleep(1000)   // one started as the last of those went
+    await killPorts()
+    const left = PORTS.filter(p => listeners(p).length)
+    if (left.length) { console.error(`left listening when the group ended: port${left.length === 1 ? '' : 's'} ${left.join(', ')}`); process.exitCode = 1 }
     if (!process.exitCode) fs.rmSync(ROOT, { recursive: true, force: true })
     process.exit()   // don't wait on stray handles (a failed step may leave adapters or timers behind)
   }

@@ -3,7 +3,7 @@
 //   node test/e2e.js                  every group
 //   node test/e2e.js leases setup     only these
 //   node test/e2e.js --serial         one at a time (a slow or busy machine)
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -37,6 +37,13 @@ function runGroup(name) {
 const results = []
 if (serial) for (const n of names) results.push(await runGroup(n))
 else results.push(...await Promise.all(names.map(runGroup)))
+// nothing a group started may outlive it, whether it passed or failed (what's left would hold the ports
+// for the next run, or for another checkout's)
+const left = []
+for (const name of names) for (let p = GROUPS[name]; p <= GROUPS[name] + 22; p++) {
+  try { if (execFileSync('lsof', ['-ti', `tcp:${p}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim()) left.push(`${p} (${name})`) } catch {}
+}
+if (left.length) { console.log(`\nleft listening after the run: ${left.join(', ')}`); results.push({ name: 'cleanup', ok: false, steps: 0 }) }
 const failed = results.filter(r => !r.ok)
 const steps = results.reduce((s, r) => s + r.steps, 0)
 console.log(failed.length ? `\nFAILED: ${failed.map(r => r.name).join(', ')} (${steps} steps passed)` : `\nall ${steps} steps passed in ${results.length} groups`)
