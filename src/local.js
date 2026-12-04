@@ -54,8 +54,8 @@ function usable(h) {
   return true
 }
 
-/** @type {{ stamp: string, dks: string[] } | null} */
-let dkCache = null
+/** @type {Map<string, { stamp: string, dks: string[] }>} roster file -> its keys, as of the stamp (one per home: a process can serve several, as a test or harness can) */
+const dkCache = new Map()
 /**
  * The discovery keys that open this machine's node, read fresh (a removal elsewhere rotates them
  * while long-lived clients, like MCP adapters, keep running) but through the roster's own rules, so
@@ -67,8 +67,9 @@ function readDks(dir) {
     const file = rosterPath(dir)
     const st = fs.statSync(file)
     const stamp = `${file} ${st.mtimeMs} ${st.size}`
-    if (dkCache?.stamp !== stamp) dkCache = { stamp, dks: Roster.load(file).gateDks() }
-    return dkCache.dks
+    let c = dkCache.get(file)
+    if (c?.stamp !== stamp) dkCache.set(file, c = { stamp, dks: Roster.load(file).gateDks() })
+    return c.dks
   } catch { return [] }
 }
 

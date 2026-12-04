@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A program that talks to several machines' nodes no longer re-reads a member list for every
+  request.** Each request reads the keys that open the node from the member list on disk, re-reading
+  the list only when it changes; a program holding several homes (a harness holding one per machine)
+  re-read and re-checked a list on every request. On the scale harness at 100 machines that
+  was most of what the harness was doing, and it made leases and messages look many times slower
+  than they are. Sessions and commands, one home each, were never affected.
+
 ## 0.4.8 — 2026-12-01
 
 - **A change made while a machine is greeting the others gets a greeting round of its own.** Adding,
