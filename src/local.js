@@ -54,12 +54,14 @@ function usable(h) {
   return true
 }
 
-/** @type {Map<string, { stamp: string, dks: string[] }>} roster file -> its keys, as of the stamp (one per home: a process can serve several, as a test or harness can) */
+/** @type {Map<string, { stamp: string, roster: Roster }>} roster file -> the roster, as of the stamp (one per home: a process can serve several, as a test or harness can) */
 const dkCache = new Map()
 /**
- * The discovery keys that open this machine's node, read fresh (a removal elsewhere rotates them
- * while long-lived clients, like MCP adapters, keep running) but through the roster's own rules, so
- * only keys that count are used. Replaying the roster is only needed when the file has changed.
+ * The discovery keys to tag a request to this machine's node with, read fresh (a removal elsewhere
+ * rotates them while long-lived clients, like MCP adapters, keep running) but through the roster's
+ * own rules, as a member's are (tagDks: the newest first, and the oldest still in grace). Replaying
+ * the roster is only needed when the file has changed; which keys count is worked out each time, as
+ * keys leave their grace period with the file unchanged.
  * @param {string} [dir] @returns {string[]}
  */
 function readDks(dir) {
@@ -68,8 +70,8 @@ function readDks(dir) {
     const st = fs.statSync(file)
     const stamp = `${file} ${st.mtimeMs} ${st.size}`
     let c = dkCache.get(file)
-    if (c?.stamp !== stamp) dkCache.set(file, c = { stamp, dks: Roster.load(file).gateDks() })
-    return c.dks
+    if (c?.stamp !== stamp) dkCache.set(file, c = { stamp, roster: Roster.load(file) })
+    return c.roster.tagDks()
   } catch { return [] }
 }
 

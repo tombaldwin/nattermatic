@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A long-running session can no longer be shut out of its own machine's node two weeks after
+  several removals.** A session (or any program left running) works out once which network keys to
+  prove itself with, re-reading them only when the member list on disk changes. After four or more
+  removals it offered the oldest keys, and once those were two weeks old, with the list unchanged,
+  the node no longer took them: every request failed until the session restarted. It now offers the
+  newest keys first, as machines do with each other, worked out on each request.
 - **A program that talks to several machines' nodes no longer re-reads a member list for every
   request.** Each request reads the keys that open the node from the member list on disk, re-reading
   the list only when it changes; a program holding several homes (a harness holding one per machine)
