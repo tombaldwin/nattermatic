@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.9 — 2026-12-05
 
 - **A long-running session can no longer be shut out of its own machine's node two weeks after
   several removals.** A session (or any program left running) works out once which network keys to
