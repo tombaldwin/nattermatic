@@ -29,6 +29,7 @@ export function runInstaller(script) {
     const c = spawn('sh', ['-s'], { stdio: ['pipe', 'inherit', 'inherit'] })
     c.on('error', reject)
     c.on('exit', code => resolve(code ?? 1))
+    c.stdin.on('error', () => {})   // sh gone before reading it all: its exit code says what happened
     c.stdin.end(script)
   })
 }
@@ -62,7 +63,8 @@ export async function upgrade({ version, check = false, force = false, print = c
  * @param {string} version this machine's @param {any} status the node's /local/status
  */
 export function upgradeNote(version, status) {
-  const versions = (status?.members || []).map((/** @type {any} */ m) => m?.version).filter((/** @type {unknown} */ v) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v))
+  // the others' (this machine's own entry is its node's, which may be newer than this session's program)
+  const versions = (status?.members || []).filter((/** @type {any} */ m) => !m?.self).map((/** @type {any} */ m) => m?.version).filter((/** @type {unknown} */ v) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v))
   const newest = versions.reduce((/** @type {string} */ a, /** @type {string} */ v) => cmpVersion(v, a) > 0 ? v : a, version)
   if (cmpVersion(newest, version) <= 0) return ''
   // a version another machine reports (perhaps a build not released yet) is a reason to check, not proof

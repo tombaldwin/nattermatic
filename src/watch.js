@@ -17,6 +17,7 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import { readAsset } from './self.js'
 import { stateText } from './log.js'
+import { safeEq } from './crypto.js'
 
 // the page's files: in the package under src/watch/, and embedded in the macOS app under the same names
 const FILES = /** @type {const} */ ({
@@ -60,15 +61,10 @@ export async function watchState(local) {
     }),
     pending: (s?.pending || []).map((/** @type {any} */ x) => ({ to: x.to_addr, error: x.last_error ?? null })),
     leases: (l?.leases || []).map((/** @type {any} */ x) => ({ resource: x.resource, holder: x.holder, note: x.note, left_s: x.left_s })),
-    machines_ok: st.status === 'fulfilled', pending_ok: st.status === 'fulfilled', leases_ok: le.status === 'fulfilled',
+    // (who's online on the other machines comes from peers: without it they'd all look offline)
+    machines_ok: st.status === 'fulfilled' && pe.status === 'fulfilled', pending_ok: st.status === 'fulfilled', leases_ok: le.status === 'fulfilled',
     errors: [st, pe, le].filter(r => r.status === 'rejected').map(r => String(/** @type {any} */ (r).reason?.message ?? r)),
   }
-}
-
-/** @param {string} a @param {string} b */
-function same(a, b) {
-  const x = Buffer.from(a), y = Buffer.from(b)
-  return x.length === y.length && crypto.timingSafeEqual(x, y)
 }
 
 /**
@@ -95,7 +91,7 @@ export function startWatch(local, { port = 0 } = {}) {
       // the link's token, swapped once for the session key: after that the link opens nothing
       if (req.method === 'POST' && u.pathname === '/api/session') {
         const t = String(req.headers['x-natter-link'] || '')
-        if (!token || !t || !same(t, token)) return json(403, { error: 'This link has been used, or isn\'t this one\'s: run natter watch again for a new one.' })
+        if (!token || !t || !safeEq(t, token)) return json(403, { error: 'This link has been used, or isn\'t this one\'s: run natter watch again for a new one.' })
         token = null
         key = crypto.randomBytes(24).toString('base64url')
         return json(200, { key })
@@ -105,10 +101,10 @@ export function startWatch(local, { port = 0 } = {}) {
       const file = files[/** @type {keyof typeof FILES} */ (u.pathname)]
       if (file) return send(200, file.body, { 'content-type': file.type })
       const auth = String(req.headers.authorization || '')
-      if (!key || !auth.startsWith('Bearer ') || !same(auth.slice(7), key)) return json(403, { error: 'Open the link natter watch printed (it works once).' })
+      if (!key || !auth.startsWith('Bearer ') || !safeEq(auth.slice(7), key)) return json(403, { error: 'Open the link natter watch printed (it works once).' })
       if (u.pathname === '/api/log') {
         const q = new URLSearchParams()
-        for (const k of ['after', 'changed', 'limit']) {
+        for (const k of ['t', 'r', 'limit']) {
           const v = u.searchParams.get(k)
           if (v !== null && /^\d{1,16}$/.test(v)) q.set(k, v)
         }

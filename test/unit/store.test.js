@@ -99,14 +99,22 @@ test('the log: this machine\'s own messages, sent and received, newest first; no
   q.insert.run('in', 'b@h', 'me@a', 'a', 'me', 'hello', 2, 9e12, 'sig', 'inbox', 'queued', 0, 12)
   q.insert.run('note', 'leases@h', 'me@a', 'a', 'me', 'x', 3, 9e12, 'sig', 'notice', 'delivered', 0, 13)
   const ids = (/** @type {any[]} */ rows) => rows.map(r => r.id)
-  const MAX = Number.MAX_SAFE_INTEGER
-  assert.deepEqual(ids(q.log.all(0, MAX, '', '', '', 50)), ['in', 'out'])
-  assert.deepEqual(ids(q.log.all(0, MAX, 'b@h', 'b@h', 'b@h', 1)), ['in'], 'newest first, as many as asked')
-  assert.deepEqual(ids(q.log.all(0, MAX, 'nobody', 'nobody', 'nobody', 50)), [])
-  const outSeq = /** @type {any} */ (q.log.all(0, MAX, '', '', '', 50)).find((/** @type {any} */ r) => r.id === 'out').seq
-  // after the first message, nothing changed since: only the later one; one changed since: that too
-  assert.deepEqual(ids(q.log.all(outSeq, MAX, '', '', '', 50)), ['in'])
+  const all = (/** @type {string} */ m = '') => [m, m, m]
+  assert.deepEqual(ids(q.logNewest.all(...all(), 50)), ['in', 'out'])
+  assert.deepEqual(ids(q.logNewest.all(...all('b@h'), 1)), ['in'], 'newest first, as many as asked')
+  assert.deepEqual(ids(q.logNewest.all(...all('nobody'), 50)), [])
+  // since a point: what was added or changed after it, oldest change first
+  assert.deepEqual(ids(q.logSince.all(10, 10, 0, ...all(), 50)), ['out', 'in'], 'the point\'s own time counts, after its rowid')
+  const outSeq = Number(/** @type {any} */ (q.logNewest.all(...all(), 50)).find((/** @type {any} */ r) => r.id === 'out').seq)
+  assert.deepEqual(ids(q.logSince.all(10, 10, outSeq, ...all(), 50)), ['in'])
+  assert.deepEqual(ids(q.logSince.all(12, 12, 999, ...all(), 50)), [])
   q.forwarded.run(20, 'out')
-  assert.deepEqual(ids(q.log.all(99, 20, '', '', '', 50)), ['out'])
+  assert.deepEqual(ids(q.logSince.all(12, 12, 999, ...all(), 50)), ['out'], 'a change comes after, whatever its rowid')
+  // many changed in one millisecond: a page at a time, none skipped
+  for (let i = 0; i < 5; i++) q.insert.run(`b${i}`, 'me@a', 'z@h', 'h', 'z', 'x', 1, 9e12, 'sig', 'outbox', 'pending', 0, 30)
+  const page1 = /** @type {any[]} */ (q.logSince.all(29, 29, 0, ...all(), 3))
+  const last = page1[page1.length - 1]
+  const page2 = /** @type {any[]} */ (q.logSince.all(last.updated_at, last.updated_at, last.seq, ...all(), 3))
+  assert.deepEqual([...ids(page1), ...ids(page2)], ['b0', 'b1', 'b2', 'b3', 'b4'])
   db.close()
 })

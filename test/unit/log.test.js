@@ -30,32 +30,39 @@ test('a message: heading, then its text indented; long text cut; a sent one from
   assert.match(formatMessage(row({ body: '' })), /text not kept/)
 })
 
-test('following: what is there first, then each new message and each change once', async () => {
-  const MAX = Number.MAX_SAFE_INTEGER
+test('following: what is there first, then each new message in full and each change once, page by page', async () => {
   /** @type {import('../../src/log.js').LogRow[]} */
-  let rows = [row({ seq: 1, id: 'a', state: 'pending' })]
-  const asked = []
+  let rows = [row({ seq: 1, id: 'a', state: 'pending', updated_at: 50 })]
+  const asked = /** @type {string[]} */ ([])
   let t = 100
   const fetchLog = async (/** @type {string} */ query) => {
     asked.push(query)
-    const p = new URLSearchParams(query)
-    const after = Number(p.get('after') || 0), changed = p.has('changed') ? Number(p.get('changed')) : MAX
-    return { now: t, messages: rows.filter(r => r.seq > after || r.updated_at >= changed) }
+    const p = new URLSearchParams(query), limit = Number(p.get('limit'))
+    if (!p.has('t')) return { next: { t, r: 0 }, messages: rows.slice(-limit) }
+    const since = rows.filter(r => r.updated_at > Number(p.get('t')) || (r.updated_at === Number(p.get('t')) && r.seq > Number(p.get('r'))))
+      .sort((x, y) => x.updated_at - y.updated_at || x.seq - y.seq).slice(0, limit)
+    const last = since[since.length - 1]
+    return { next: since.length === limit ? { t: last.updated_at, r: last.seq } : { t, r: 0 }, messages: since }
   }
   const out = /** @type {string[]} */ ([])
   const ac = new AbortController()
   const done = runLog(fetchLog, { follow: true, every: 5, print: s => out.push(s), signal: ac.signal, match: 'api' })
   await new Promise(r => setTimeout(r, 15))
-  rows = [row({ seq: 1, id: 'a', state: 'forwarded', updated_at: 200 }), row({ seq: 2, id: 'b', role: 'inbox', from_addr: 'api@b.local', to_addr: 'me@a.local', body: 'back', state: 'pushed', updated_at: 200 })]
+  // a's sending fails once, then it's sent; b arrives; and 1,200 messages change in one go
+  rows = [row({ seq: 1, id: 'a', state: 'pending', last_error: 'no answer yet', updated_at: 200 }), row({ seq: 2, id: 'b', role: 'inbox', from_addr: 'api@b.local', to_addr: 'me@a.local', body: 'back', state: 'pushed', updated_at: 200 })]
   t = 300
+  await new Promise(r => setTimeout(r, 30))
+  rows = [row({ seq: 1, id: 'a', state: 'forwarded', updated_at: 400 }), rows[1], ...Array.from({ length: 1200 }, (_, i) => row({ seq: 10 + i, id: `x${i}`, body: `x${i}`, updated_at: 500 }))]
+  t = 600
   await new Promise(r => setTimeout(r, 40))
   ac.abort()
   await done
-  assert.equal(out.length, 3, out.join('\n---\n'))
   assert.match(out[0], /\[waiting to send\]/)
-  assert.match(out[1], /↳ to api@b\.local: sent|api@b\.local → me@a\.local/)
+  assert.ok(out.some(s => /↳ to api@b\.local: waiting to send \(no answer yet\)/.test(s)), 'a new reason to wait is a change too')
   assert.ok(out.some(s => /↳ to api@b\.local: sent/.test(s)))
   assert.ok(out.some(s => /api@b\.local → me@a\.local {2}\[shown\]\n {4}back/.test(s)))
+  assert.equal(out.filter(s => /\n {4}x\d+$/.test(s)).length, 1200, 'none of a big batch skipped')
+  assert.equal(out.filter(s => /\n {4}back$/.test(s)).length, 1, 'each shown once')
   assert.ok(asked.every(q => q.includes('with=api')))
 })
 

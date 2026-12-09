@@ -66,9 +66,13 @@ export function formatChange(r) {
   return `${when(r.updated_at)}  ↳ ${r.role === 'outbox' ? `to ${clean(r.to_addr)}` : `from ${clean(r.from_addr)}`}: ${stateText(r)}`
 }
 
+/** @typedef {{ next: { t: number, r: number }, messages: LogRow[] }} LogPage */
+
 /**
- * Follows the log: prints what's there, then each new message and each change, polling the node.
- * @param {(query: string) => Promise<{ now: number, messages: LogRow[] }>} fetchLog
+ * Follows the log: prints what's there, then each new message in full and each change to one already
+ * shown (its state, or why it's still waiting), polling the node from where the last answer left off.
+ * A message not shown before is shown in full, even an older one that has only now changed.
+ * @param {(query: string) => Promise<LogPage>} fetchLog
  * @param {{ match?: string, limit?: number, follow?: boolean, print?: (s: string) => void, onRow?: (r: LogRow) => void, every?: number, signal?: AbortSignal }} o
  * (onRow: each message, and each one again as it moves on, instead of printing them)
  */
@@ -76,25 +80,23 @@ export async function runLog(fetchLog, { match = '', limit = 50, follow = false,
   const show = onRow || (r => print(formatMessage(r)))
   const moved = onRow || (r => print(formatChange(r)))
   const w = match ? `&with=${encodeURIComponent(match)}` : ''
-  let { now, messages } = await fetchLog(`?limit=${limit}${w}`)
-  /** @type {Map<string, string>} */
+  let { next, messages } = await fetchLog(`?limit=${limit}${w}`)
+  /** what was last shown of each message: its state in words @type {Map<string, string>} */
   const seen = new Map()
-  let after = 0
   if (!messages.length) print(match ? `No messages to or from "${match}" here.` : 'No messages here yet.')
-  for (const r of messages) { show(r); seen.set(r.id, r.state); after = Math.max(after, r.seq) }
-  const first = after
+  for (const r of messages) { show(r); seen.set(r.id, stateText(r)) }
   while (follow && !signal?.aborted) {
     await new Promise(res => setTimeout(res, every))
-    if (signal?.aborted) break
-    const got = await fetchLog(`?after=${after}&changed=${now}&limit=1000${w}`)
-    now = got.now
-    for (const r of got.messages) {
-      const was = seen.get(r.id)
-      // (one older than the first listing went to the screen as a change: its text is history)
-      if (was === undefined) (r.seq > first ? show : moved)(r)
-      else if (was !== r.state) moved(r)
-      seen.set(r.id, r.state)
-      after = Math.max(after, r.seq)
+    for (let more = true; more && !signal?.aborted;) {
+      const got = await fetchLog(`?t=${next.t}&r=${next.r}&limit=1000${w}`)
+      next = got.next
+      more = got.messages.length === 1000   // there may be more right behind: ask again now
+      for (const r of got.messages) {
+        const was = seen.get(r.id), now = stateText(r)
+        if (was === undefined) show(r)
+        else if (was !== now) moved(r)
+        seen.set(r.id, now)
+      }
     }
   }
 }

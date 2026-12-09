@@ -62,12 +62,12 @@ test('the link works once: its token buys one session key; reads need the key; n
     assert.equal((await get(w.port, '/', auth, 'PUT')).status, 405, 'read only')
     assert.equal((await get(w.port, '/../src/watch.js', auth)).status, 404)
     // only the numbers the page sends are passed on; states in natter log's words
-    const log = await get(w.port, '/api/log?after=3&changed=4&limit=10&with=x&after2=1&limit=abc', auth)
+    const log = await get(w.port, '/api/log?t=3&r=4&limit=10&with=x&after=1&limit=abc', auth)
     assert.equal(log.status, 200)
     const m = JSON.parse(log.body).messages[0]
     assert.equal(m.body, '<img src=x onerror=alert(1)>', 'text passed on as it is: the page shows it as text')
     assert.equal(m.state_text, 'shown')
-    assert.ok(local.asked.includes('GET /local/log?after=3&changed=4&limit=10'), local.asked.join('\n'))
+    assert.ok(local.asked.includes('GET /local/log?t=3&r=4&limit=10'), local.asked.join('\n'))
   } finally { await w.close() }
 })
 
@@ -78,5 +78,7 @@ test('the state: machines with their agents, what is waiting, and a part that fa
   assert.deepEqual(s.pending, [{ to: 'x@b.local', error: 'down' }])
   assert.equal(s.leases_ok, false)
   assert.equal(s.machines_ok, true)
+  const noPeers = await watchState({ req: async (/** @type {any} */ m, /** @type {string} */ p) => { if (p === '/local/peers') throw new Error('x'); return fake().req(m, p) } })
+  assert.equal(noPeers.machines_ok, false, 'without peers, the others would all look offline')
   assert.deepEqual(s.errors, ['no leases today'])
 })

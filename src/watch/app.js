@@ -12,7 +12,7 @@ function el(tag, cls, text) {
 }
 
 const messages = new Map()      // id -> row
-let after = 0, changed = null, here = null
+let next = null, here = null, loadedAt = 0
 let selected = null             // a conversation's key, or null for everything
 
 // the words come from the server (as natter log puts them); only the colour is chosen here
@@ -50,7 +50,8 @@ function nearBottom() { return window.innerHeight + window.scrollY >= document.b
 
 function renderFeed(fresh) {
   const feed = $('feed'), stick = nearBottom()
-  const rows = [...messages.values()].filter(r => !selected || keyOf(r) === selected).sort((a, b) => a.seq - b.seq)
+  // in the order they were sent (a message's place doesn't move when it's read later)
+  const rows = [...messages.values()].filter(r => !selected || keyOf(r) === selected).sort((a, b) => a.sent_at - b.sent_at || (a.id < b.id ? -1 : 1))
   const have = new Map([...feed.children].map(li => [li.dataset.id, li]))
   const want = new Set(rows.map(r => r.id))
   for (const [id, li] of have) if (!want.has(id)) li.remove()
@@ -59,9 +60,9 @@ function renderFeed(fresh) {
     let li = have.get(r.id)
     const next = card(r)
     if (fresh.has(r.id)) next.classList.add('new')
-    if (li) { if (li.dataset.state !== r.state) { li.replaceWith(next); li = next } }
+    if (li) { if (li.dataset.state !== r.state_text) { li.replaceWith(next); li = next } }
     else li = next
-    li.dataset.state = r.state
+    li.dataset.state = r.state_text
     if (prev ? prev.nextSibling !== li : feed.firstChild !== li) prev ? prev.after(li) : feed.prepend(li)
     prev = li
   }
@@ -160,19 +161,25 @@ function trouble(e) {
 }
 
 async function pollLog() {
-  const q = changed === null ? '?limit=500' : `?after=${after}&changed=${changed}&limit=1000`
-  const r = await get(`/api/log${q}`)
-  changed = r.now
+  const first = next === null
   const fresh = new Set()
-  let moved = false
-  for (const m of r.messages) {
-    const was = messages.get(m.id)
-    if (!was) { if (q !== '?limit=500') fresh.add(m.id); moved = true }
-    else if (was.state !== m.state) moved = true
-    messages.set(m.id, m)
-    after = Math.max(after, m.seq)
+  let moved = first
+  // from where the last answer left off; again at once while a full page says there may be more
+  for (let more = true; more;) {
+    const r = await get(first ? '/api/log?limit=500' : `/api/log?t=${next.t}&r=${next.r}&limit=1000`)
+    next = r.next
+    more = !first && r.messages.length === 1000
+    for (const m of r.messages) {
+      const was = messages.get(m.id)
+      // only a message sent since the page opened arrives with a flourish: an older one that has just
+      // changed takes its place quietly
+      if (!was) { if (!first && m.sent_at >= loadedAt - 60_000) fresh.add(m.id); moved = true }
+      else if (was.state_text !== m.state_text) moved = true
+      messages.set(m.id, m)
+    }
   }
-  if (moved || q === '?limit=500') renderAll(fresh)
+  if (first) loadedAt = Date.now()
+  if (moved) renderAll(fresh)
   $('live').textContent = 'live'
   $('live').className = 'live ok'
 }

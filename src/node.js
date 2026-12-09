@@ -518,10 +518,17 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         const num = (/** @type {string} */ k) => Math.max(0, Math.floor(Number(u.searchParams.get(k))) || 0)
         const limit = Math.max(1, Math.min(num('limit') || 50, 1000))
         const match = String(u.searchParams.get('with') || '').toLowerCase().slice(0, 300)
-        // nothing changed since a time to come: only messages after `after`, or the newest
-        const changed = u.searchParams.has('changed') ? num('changed') : Number.MAX_SAFE_INTEGER
-        const rows = q.log.all(num('after'), changed, match, match, match, limit)
-        return reply(res, 200, { now: now(), messages: rows.reverse() })
+        // `next` is where to ask from next time: after the last row given if there may be more, else now
+        // (rows changed later than this answer come after it, whatever their rowid)
+        const t = now()
+        if (!u.searchParams.has('t')) {
+          const rows = q.logNewest.all(match, match, match, limit).reverse()
+          return reply(res, 200, { next: { t, r: 0 }, messages: rows })
+        }
+        const rows = q.logSince.all(num('t'), num('t'), num('r'), match, match, match, limit)
+        const last = rows[rows.length - 1]
+        const next = rows.length === limit ? { t: Number(last.updated_at), r: Number(last.seq) } : { t, r: 0 }
+        return reply(res, 200, { next, messages: rows })
       }
       case 'GET /local/status':
         return reply(res, 200, {

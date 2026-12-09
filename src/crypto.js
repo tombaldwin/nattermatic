@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 
 /** Constant-time string comparison; false unless both are strings. @param {unknown} a @param {unknown} b */
-function safeEq(a, b) {
+export function safeEq(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false
   const x = Buffer.from(a), y = Buffer.from(b)
   return x.length === y.length && crypto.timingSafeEqual(x, y)

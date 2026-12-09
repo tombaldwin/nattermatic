@@ -121,14 +121,18 @@ export function queries(db) {
     gc: db.prepare(`DELETE FROM messages WHERE expires_at < ?`),
     counts: db.prepare(`SELECT role, state, count(*) n FROM messages GROUP BY role, state`),
     // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
-    // notices written in this node's words. Newest first: the messages after rowid `after`, and those
-    // changed since `changed`; `match` (lower case, '' for all) in either address
-    // (two lookups each on an index, so a poll once a second doesn't walk the whole store)
-    log: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
-      WHERE rowid IN (SELECT rowid FROM messages WHERE rowid > ? UNION SELECT rowid FROM messages WHERE updated_at >= ?)
-        AND role IN ('outbox','inbox')
-        AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
+    // notices written in this node's words; `match` (lower case, '' for all) in either address.
+    // logNewest: the newest, newest first. logSince: what was added or changed after a point in
+    // (updated_at, rowid) order, oldest first, on the updated_at index. Every insert and every move sets
+    // updated_at, so a follower going from point to point misses nothing, however many change at once
+    // (rowids alone can't be the cursor: SQLite reuses one once the highest row is deleted)
+    logNewest: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
+      WHERE role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
       ORDER BY rowid DESC LIMIT ?`),
+    logSince: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
+      WHERE (updated_at > ? OR (updated_at = ? AND rowid > ?))
+        AND role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
+      ORDER BY updated_at, rowid LIMIT ?`),
     waiting: db.prepare(`SELECT count(*) n FROM messages WHERE to_host=? AND to_name=? AND state IN ('pending','queued')`),
     // pages in use: what's been freed is used again before the file grows
     stored: db.prepare(`SELECT (p.page_count - f.freelist_count) * s.page_size n FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`),
