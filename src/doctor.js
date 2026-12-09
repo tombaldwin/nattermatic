@@ -127,7 +127,7 @@ export function diagnose(f) {
       const r = remote.get(m.host)
       const ver = m.version ? (cmpVersion(m.version, newest) < 0 ? `, on ${m.version}, behind ${newest}` : `, on ${m.version}`) : ', version not known'
       if (r?.online) {
-        if (m.version && cmpVersion(m.version, newest) < 0) warn(`${m.host} is reachable${ver}`, `upgrade it on that machine: curl -fsSL https://nattermatic.com/install.sh | sh`)
+        if (m.version && cmpVersion(m.version, newest) < 0) warn(`${m.host} is reachable${ver}`, `upgrade it on that machine: natter upgrade (if it has no such command: curl -fsSL https://nattermatic.com/install.sh | sh)`)
         else ok(`${m.host} is reachable${ver}`)
       } else {
         const why = r?.error ? `: ${r.error}` : ''

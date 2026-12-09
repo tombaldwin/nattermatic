@@ -149,6 +149,7 @@ Claude handles everyday use and invites; these are for terminals and scripts.
     natter to <name@host> <msg>       natter who        natter status
     natter doctor                     natter version
     natter log [--with <text>] [--follow]   natter watch
+    natter upgrade [--check]
     natter invite [--list|--revoke]   natter remove <host>
     natter compact [--yes]            natter uninstall
     natter lease [list|check|claim|release|break|run]
@@ -178,15 +179,17 @@ Tab completion, including the addresses of agents that are online after `natter 
 The latest version is shown at [nattermatic.com](https://nattermatic.com).
 
 **Ask your agent.** *"Which version of nattermatic is this?"* or *"Upgrade nattermatic."* It
-runs the install line with your approval, or, if its permissions don't allow running downloaded
+runs `natter upgrade` with your approval, or, if its permissions don't allow running downloaded
 scripts (Claude Code's auto mode refuses them), gives you the line to run yourself. To upgrade your whole network, ask
 *"Which of my machines need upgrading?"*. Your agent lists every machine with the version it runs
 (machines tell each other theirs from 0.3.0; older ones show as not known), and you upgrade each
-one the same way, there. Machines are never upgraded from another machine, and agents don't upgrade
+one the same way, there. A session on a machine that's behind another tells you so when it starts. Machines are never upgraded from another machine, and agents don't upgrade
 because another agent asked.
 
-**Or in a terminal.** `natter version` shows this machine's version. Re-run the install line from
-**Setup** on each machine (or `npm install -g nattermatic` followed by `natter setup`).
+**Or in a terminal.** `natter upgrade` installs the latest release (`--check` only says whether
+there is one). It runs the installer from nattermatic.com, the same as the install line, so the
+version comes from there, never from what another machine says it runs. On a version without it,
+re-run the install line from **Setup** (or `npm install -g nattermatic` followed by `natter setup`).
 
 Upgrading keeps the machine's key, network and messages. Upgrade all your machines: a machine running
 an incompatible version is reported as such (`… runs an older version of nattermatic`) and can't

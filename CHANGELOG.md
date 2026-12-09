@@ -17,6 +17,12 @@
   the node): the link it prints works once and swaps its token for a cookie, requests must name the
   listener itself (so another site can't reach it by DNS rebinding), and message text is put on the
   page only as text, under a policy that runs no script but its own.
+- **`natter upgrade` upgrades this machine.** It runs the installer nattermatic.com serves, the same
+  as the install line, so the release comes from there and not from what another machine says it
+  runs; `--check` only says whether there's a newer one. Agents offer it (with your agreement) in
+  place of the install line, and a session on a machine running an older nattermatic than another
+  machine on the network tells its user once, when it starts. The `network` tool and `natter
+  doctor` suggest it for machines that are behind, with the install line for versions without it.
 
 ## 0.4.9 — 2026-12-05
 

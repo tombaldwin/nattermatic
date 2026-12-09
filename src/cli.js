@@ -97,6 +97,16 @@ the link works once, and the page then needs the cookie it set.
   --port <n>   listen on this port (default: any free one)
   --no-open    print the link without opening a browser`,
   },
+  {
+    name: 'upgrade', args: '[--check] [--force]', summary: 'upgrade nattermatic on this machine to the latest release',
+    help: `Runs the installer from nattermatic.com, as the install line does
+(curl -fsSL https://nattermatic.com/install.sh | sh): it keeps the network, settings and messages,
+and checks what it installs. The release comes from nattermatic.com, whatever version other machines
+say they run. Other machines are upgraded on each of them.
+
+  --check   only say whether there's a newer release
+  --force   run the installer even if this machine is up to date`,
+  },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },
   {

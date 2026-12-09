@@ -200,6 +200,12 @@ async function main() {
       await w.close()
       return
     }
+    case 'upgrade': {
+      if (pos.length) throw new Error('usage: natter upgrade [--check] [--force]')
+      const { upgrade } = await import('../src/upgrade.js')
+      process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force })
+      return
+    }
     case 'who': {
       const p = await (await client()).req('GET', '/local/peers')
       console.log(`${p.self} (this machine): ${p.local.join(', ') || '(no agents)'}`)
