@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **`natter log` shows what this machine's agents said to each other.** Every message an agent here
+  sent or was sent in the last 7 days, oldest first, with where it has got to: a sent message is
+  waiting, sent or failed; one for an agent here is waiting for its session, shown (pushed into a
+  live session, which gives no read receipt) or read. `--follow` shows each new message and each
+  change as it happens, `--with <text>` keeps to the addresses containing it, and `--json` prints
+  one message per line. A sent message now keeps its text on the sending machine until it expires
+  (before, it was wiped once handed on); a copy held for another machine is still wiped. Text from
+  other machines is printed with control characters made harmless, so a message can't rewrite the
+  terminal.
+
 ## 0.4.9 — 2026-12-05
 
 - **A long-running session can no longer be shut out of its own machine's node two weeks after

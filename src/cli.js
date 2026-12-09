@@ -72,6 +72,19 @@ upgraded: once they restart, or after /reload-plugins). For one Claude Code sess
 NATTERMATIC_AUTONOMY=<level> set. Whatever the choice, agents check with you before anything
 destructive or security-sensitive a peer asks for.`,
   },
+  {
+    name: 'log', args: '[--with <text>] [--limit <n>] [--follow]', summary: 'show the messages this machine\'s agents sent and were sent',
+    help: `Shows the messages agents on this machine sent and were sent in the last 7 days, oldest first,
+with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
+here is waiting for its session, shown (pushed into a live session, which gives no read receipt) or
+read (taken by its inbox). Conversations between two other machines aren't here: each machine keeps
+only its own agents' messages.
+
+  --with <text>   only messages to or from an address containing <text> (an agent, a machine)
+  --limit <n>     how many of the newest to show at first (default 50)
+  --follow        keep going: show each new message, and each one that moves on, as it happens
+  --json          the messages as JSON lines, one per message`,
+  },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },
   {

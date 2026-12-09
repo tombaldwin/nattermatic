@@ -96,8 +96,10 @@ export function queries(db) {
     due: db.prepare(`SELECT to_host FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host IN (SELECT value FROM json_each(?)) GROUP BY to_host ORDER BY MIN(attempts)`),
     dueFor: db.prepare(`SELECT id,to_host,role,attempts,replicated FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host=? ORDER BY role='held', rowid LIMIT 2000`),
     dueNames: db.prepare(`SELECT to_host FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host NOT IN (SELECT value FROM json_each(?)) GROUP BY to_host ORDER BY MIN(attempts) LIMIT ?`),
-    // handed over: the text has no more use here, and shouldn't sit on a holder until the message expires
-    forwarded: db.prepare(`UPDATE messages SET state='forwarded', body='', updated_at=? WHERE id=? AND ${from('forwarded')}`),
+    // handed over. A copy held for another machine is that machine's mail: its text has no more use
+    // here, and shouldn't sit on a holder until it expires. Our own sent mail keeps its text, for
+    // `natter log`, until it expires like the rest
+    forwarded: db.prepare(`UPDATE messages SET state='forwarded', body=CASE WHEN role='outbox' THEN body ELSE '' END, updated_at=? WHERE id=? AND ${from('forwarded')}`),
     // only a message still to hand over: another path may have handed it over meanwhile
     failed: db.prepare(`UPDATE messages SET state='failed', last_error=?, updated_at=? WHERE id=? AND ${from('failed')}`),
     retry: db.prepare(`UPDATE messages SET attempts=attempts+1, next_attempt=?, last_error=?, updated_at=? WHERE id=? AND state='pending'`),
@@ -117,6 +119,13 @@ export function queries(db) {
     expire: db.prepare(`UPDATE messages SET state='expired', updated_at=? WHERE ${from('expired')} AND expires_at<=?`),
     gc: db.prepare(`DELETE FROM messages WHERE expires_at < ?`),
     counts: db.prepare(`SELECT role, state, count(*) n FROM messages GROUP BY role, state`),
+    // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
+    // notices written in this node's words. Newest first: the messages after rowid `after`, and those
+    // changed since `changed`; `match` (lower case, '' for all) in either address
+    log: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
+      WHERE role IN ('outbox','inbox') AND (rowid > ? OR updated_at >= ?)
+        AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
+      ORDER BY rowid DESC LIMIT ?`),
     waiting: db.prepare(`SELECT count(*) n FROM messages WHERE to_host=? AND to_name=? AND state IN ('pending','queued')`),
     // pages in use: what's been freed is used again before the file grows
     stored: db.prepare(`SELECT (p.page_count - f.freelist_count) * s.page_size n FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`),

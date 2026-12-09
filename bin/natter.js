@@ -13,8 +13,8 @@ const [first, ...rest] = process.argv.slice(2)
 const cmd = resolve(first)
 // Only these are flags; anything else (a message that happens to start with "--") is an argument,
 // and "--" ends the flags.
-const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as']
-const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check']
+const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'with', 'limit']
+const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check', 'follow']
 /** @type {Record<string, any>} */
 const flags = {}
 /** @type {string[]} */
@@ -170,6 +170,19 @@ async function main() {
       if (!want) console.log(`Change it with: natter autonomy ${levels.join(' | ')}`)
       else console.log('Sessions started before nattermatic was last upgraded keep their old behaviour until they restart (or /reload-plugins).')
       return
+    }
+    case 'log': {
+      if (pos.length) throw new Error('usage: natter log [--with <text>] [--limit <n>] [--follow] [--json]')
+      const limit = flags.limit === undefined ? 50 : Number(flags.limit)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000) usage('--limit takes a whole number from 1 to 1000')
+      const local = await client()
+      const { runLog } = await import('../src/log.js')
+      /** @param {any} r */
+      const json = r => console.log(JSON.stringify({ id: r.id, from: r.from_addr, to: r.to_addr, sent_at: r.sent_at, state: r.state, role: r.role, body: r.body }))
+      return runLog(query => local.req('GET', '/local/log', undefined, query), {
+        match: flags.with || '', limit, follow: !!flags.follow,
+        ...(flags.json ? { print: () => {}, onRow: json } : {}),
+      })
     }
     case 'who': {
       const p = await (await client()).req('GET', '/local/peers')

@@ -1,0 +1,90 @@
+// `natter log`: what this machine's agents sent and were sent, as the node's store has it (GET /local/log).
+// Message text and addresses come from other machines' agents, so nothing in them reaches the terminal
+// as a control character: an escape sequence in a message must not be able to rewrite the screen.
+
+/** @typedef {{ seq: number, id: string, role: string, from_addr: string, to_addr: string, body: string, sent_at: number, updated_at: number, state: string, last_error?: string | null }} LogRow */
+
+const BODY_LINES = 40
+
+/** Text from elsewhere, safe to print: control characters (but newlines and tabs) shown as `?`. @param {unknown} s */
+export function clean(s) {
+  // eslint-disable-next-line no-control-regex
+  return String(s ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/g, '?')
+}
+
+/**
+ * Where a message has got to, in words. A message shown in a channel session has no read receipt
+ * (Claude Code gives none), so it says "shown"; only one an inbox read took says "read". A sent
+ * message says "sent" once it has left this machine, for its machine or for one holding a copy: the
+ * other machine tells us no more.
+ * @param {LogRow} r
+ */
+export function stateText(r) {
+  const err = r.last_error ? clean(r.last_error) : ''
+  if (r.role === 'outbox') {
+    if (r.state === 'pending') return err ? `waiting to send (${err})` : 'waiting to send'
+    if (r.state === 'forwarded') return 'sent'
+    if (r.state === 'failed') return `failed${err ? `: ${err}` : ''}`
+    if (r.state === 'expired') return 'expired before it could be sent'
+  } else {
+    if (r.state === 'queued') return 'waiting for its session'
+    if (r.state === 'pushed') return 'shown'
+    if (r.state === 'delivered') return 'read'
+    if (r.state === 'expired') return 'expired unread'
+  }
+  return clean(r.state)
+}
+
+/** @param {number} t */
+function when(t) {
+  const d = new Date(t), p = (/** @type {number} */ n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** One message: a heading line, then its text indented. @param {LogRow} r */
+export function formatMessage(r) {
+  const head = `${when(r.sent_at)}  ${clean(r.from_addr)} → ${clean(r.to_addr)}  [${stateText(r)}]`
+  if (!r.body) return `${head}\n    (text not kept: sent by an older nattermatic)`
+  const lines = clean(r.body).split('\n')
+  const shown = lines.slice(0, BODY_LINES).map(l => `    ${l}`)
+  if (lines.length > BODY_LINES) shown.push(`    … (${lines.length - BODY_LINES} more lines)`)
+  return [head, ...shown].join('\n')
+}
+
+/** A message seen before that has moved on. @param {LogRow} r */
+export function formatChange(r) {
+  return `${when(r.updated_at)}  ↳ ${r.role === 'outbox' ? `to ${clean(r.to_addr)}` : `from ${clean(r.from_addr)}`}: ${stateText(r)}`
+}
+
+/**
+ * Follows the log: prints what's there, then each new message and each change, polling the node.
+ * @param {(query: string) => Promise<{ now: number, messages: LogRow[] }>} fetchLog
+ * @param {{ match?: string, limit?: number, follow?: boolean, print?: (s: string) => void, onRow?: (r: LogRow) => void, every?: number, signal?: AbortSignal }} o
+ * (onRow: each message, and each one again as it moves on, instead of printing them)
+ */
+export async function runLog(fetchLog, { match = '', limit = 50, follow = false, print = console.log, onRow, every = 1000, signal } = {}) {
+  const show = onRow || (r => print(formatMessage(r)))
+  const moved = onRow || (r => print(formatChange(r)))
+  const w = match ? `&with=${encodeURIComponent(match)}` : ''
+  let { now, messages } = await fetchLog(`?limit=${limit}${w}`)
+  /** @type {Map<string, string>} */
+  const seen = new Map()
+  let after = 0
+  if (!messages.length) print(match ? `No messages to or from "${match}" here.` : 'No messages here yet.')
+  for (const r of messages) { show(r); seen.set(r.id, r.state); after = Math.max(after, r.seq) }
+  const first = after
+  while (follow && !signal?.aborted) {
+    await new Promise(res => setTimeout(res, every))
+    if (signal?.aborted) break
+    const got = await fetchLog(`?after=${after}&changed=${now}&limit=1000${w}`)
+    now = got.now
+    for (const r of got.messages) {
+      const was = seen.get(r.id)
+      // (one older than the first listing went to the screen as a change: its text is history)
+      if (was === undefined) (r.seq > first ? show : moved)(r)
+      else if (was !== r.state) moved(r)
+      seen.set(r.id, r.state)
+      after = Math.max(after, r.seq)
+    }
+  }
+}

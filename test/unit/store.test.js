@@ -77,3 +77,36 @@ test('a quiet peer is forgotten after a while, unless its name is one two machin
   assert.deepEqual(q.peers.all().map(r => r.host), ['desk.ts.net', 'fresh.ts.net'])
   db.close()
 })
+
+test('a sent message keeps its text once handed over, for natter log; a copy held for another machine does not', () => {
+  const db = openStore(':memory:')
+  const q = queries(db)
+  q.insert.run('own', 'me@a', 'b@h', 'h', 'b', 'mine', 1, 9e12, 'sig', 'outbox', 'pending', 0, 1)
+  q.insert.run('copy', 'x@c', 'b@h', 'h', 'b', 'theirs', 1, 9e12, 'sig', 'held', 'pending', 0, 1)
+  q.forwarded.run(2, 'own')
+  q.forwarded.run(2, 'copy')
+  const body = (/** @type {string} */ id) => /** @type {any} */ (db.prepare('SELECT body FROM messages WHERE id=?').get(id)).body
+  assert.equal(body('own'), 'mine')
+  assert.equal(body('copy'), '')
+  db.close()
+})
+
+test('the log: this machine\'s own messages, sent and received, newest first; not held copies or lease notices', () => {
+  const db = openStore(':memory:')
+  const q = queries(db)
+  q.insert.run('out', 'me@a', 'b@h', 'h', 'b', 'hi', 1, 9e12, 'sig', 'outbox', 'pending', 0, 10)
+  q.insert.run('copy', 'x@c', 'b@h', 'h', 'b', 'theirs', 1, 9e12, 'sig', 'held', 'pending', 0, 11)
+  q.insert.run('in', 'b@h', 'me@a', 'a', 'me', 'hello', 2, 9e12, 'sig', 'inbox', 'queued', 0, 12)
+  q.insert.run('note', 'leases@h', 'me@a', 'a', 'me', 'x', 3, 9e12, 'sig', 'notice', 'delivered', 0, 13)
+  const ids = (/** @type {any[]} */ rows) => rows.map(r => r.id)
+  const MAX = Number.MAX_SAFE_INTEGER
+  assert.deepEqual(ids(q.log.all(0, MAX, '', '', '', 50)), ['in', 'out'])
+  assert.deepEqual(ids(q.log.all(0, MAX, 'b@h', 'b@h', 'b@h', 1)), ['in'], 'newest first, as many as asked')
+  assert.deepEqual(ids(q.log.all(0, MAX, 'nobody', 'nobody', 'nobody', 50)), [])
+  const outSeq = /** @type {any} */ (q.log.all(0, MAX, '', '', '', 50)).find((/** @type {any} */ r) => r.id === 'out').seq
+  // after the first message, nothing changed since: only the later one; one changed since: that too
+  assert.deepEqual(ids(q.log.all(outSeq, MAX, '', '', '', 50)), ['in'])
+  q.forwarded.run(20, 'out')
+  assert.deepEqual(ids(q.log.all(99, 20, '', '', '', 50)), ['out'])
+  db.close()
+})

@@ -514,6 +514,15 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         const rows = q.history.all(sanitizeName(u.searchParams.get('name')), limit)
         return reply(res, 200, { messages: rows.map(r => ({ id: r.id, from: r.from_addr, body: r.body, sent_at: r.sent_at, state: r.state })) })
       }
+      case 'GET /local/log': {                 // natter log: what this machine's agents sent and were sent
+        const num = (/** @type {string} */ k) => Math.max(0, Math.floor(Number(u.searchParams.get(k))) || 0)
+        const limit = Math.max(1, Math.min(num('limit') || 50, 1000))
+        const match = String(u.searchParams.get('with') || '').toLowerCase().slice(0, 300)
+        // nothing changed since a time to come: only messages after `after`, or the newest
+        const changed = u.searchParams.has('changed') ? num('changed') : Number.MAX_SAFE_INTEGER
+        const rows = q.log.all(num('after'), changed, match, match, match, limit)
+        return reply(res, 200, { now: now(), messages: rows.reverse() })
+      }
       case 'GET /local/status':
         return reply(res, 200, {
           host: cfg.host, aliases: [...selfAliases], net: shortFp(cfg.net), fp: shortFp(me.fp), port: cfg.port, version: VERSION, pid: process.pid,

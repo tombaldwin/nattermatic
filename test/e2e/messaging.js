@@ -43,6 +43,15 @@ await run(async () => {
     assert.equal(meta.from, 'cli@a.test', 'the meta attributes as before')
   })
 
+  await step('natter log shows both ends of a conversation: the sender keeps its text, the session\'s side says shown', async () => {
+    const sent = cli('a', 'log', '--with', 'bob@b')
+    assert.match(sent, /cli@a\.test → bob@b\.test {2}\[sent\]\n {4}hello bob/)
+    await waitFor(() => /cli@a\.test → bob@b\.test {2}\[shown\]\n {4}hello bob/.test(cli('b', 'log', '--limit', '5')), 5000, 'shown on b')
+    const lines = cli('a', 'log', '--json', '--with', 'bob@b').split('\n').map(l => JSON.parse(l))
+    assert.ok(lines.some(m => m.body === 'hello bob' && m.state === 'forwarded' && m.to === 'bob@b.test'))
+    assert.match(cli('c', 'log'), /No messages here yet/)
+  })
+
   await step('peers lists remote sessions', async () => {
     const txt = await bob.call('peers')
     assert.match(txt, /You are bob@b\.test/)
