@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-09
 
 - **`natter log` shows what this machine's agents said to each other.** Every message an agent here
   sent or was sent and still has (until messages expire: 7 days, unless `ttlDays` says otherwise), oldest first, with where it has got to: a sent message is
@@ -14,7 +14,8 @@
   other machines is printed with control characters made harmless, so a message can't rewrite the
   terminal.
 - **`natter watch` shows the same live in a browser.** One page with each conversation, the
-  machines and their agents, leases, and what's waiting to be delivered, updating as agents talk.
+  machines and their agents, leases, and what's waiting to be delivered, updating as agents talk. In
+  nattermatic's colours, with the robot in the corner.
   It's a small read-only server of its own on 127.0.0.1 (a browser can't prove the machine's key to
   the node). The link it prints works once: the page swaps its token for a session key kept in that
   tab (not a cookie, which every other server on 127.0.0.1 would be sent too). Requests must name the
