@@ -119,6 +119,9 @@ export function queries(db) {
     history: db.prepare(`SELECT * FROM messages WHERE role='inbox' AND to_name=? ORDER BY rowid DESC LIMIT ?`),
     expire: db.prepare(`UPDATE messages SET state='expired', updated_at=? WHERE ${from('expired')} AND expires_at<=?`),
     gc: db.prepare(`DELETE FROM messages WHERE expires_at < ?`),
+    // the text kept of sent messages already handed over (for `natter log`), oldest first: wiped when
+    // the store is full, so what's kept for the log never makes this machine refuse mail
+    dropSentText: db.prepare(`UPDATE messages SET body='' WHERE rowid IN (SELECT rowid FROM messages WHERE role='outbox' AND state='forwarded' AND body!='' ORDER BY rowid LIMIT ?)`),
     counts: db.prepare(`SELECT role, state, count(*) n FROM messages GROUP BY role, state`),
     // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
     // notices written in this node's words; `match` (lower case, '' for all) in either address.

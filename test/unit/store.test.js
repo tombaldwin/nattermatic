@@ -118,3 +118,16 @@ test('the log: this machine\'s own messages, sent and received, newest first; no
   assert.deepEqual([...ids(page1), ...ids(page2)], ['b0', 'b1', 'b2', 'b3', 'b4'])
   db.close()
 })
+
+test('a full store wipes the text kept of sent messages, oldest first: only what was handed over, never what is still to send or held for others', () => {
+  const db = openStore(':memory:')
+  const q = queries(db)
+  for (const [id, role, state] of [['s1', 'outbox', 'forwarded'], ['wait', 'outbox', 'pending'], ['in', 'inbox', 'queued'], ['s2', 'outbox', 'forwarded']]) q.insert.run(id, 'me@a', 'b@h', 'h', 'b', 'text', 1, 9e12, 'sig', role, state, 0, 1)
+  const body = (/** @type {string} */ id) => /** @type {any} */ (db.prepare('SELECT body FROM messages WHERE id=?').get(id)).body
+  assert.equal(q.dropSentText.run(1).changes, 1)
+  assert.deepEqual(['s1', 's2', 'wait', 'in'].map(body), ['', 'text', 'text', 'text'])
+  assert.equal(q.dropSentText.run(10).changes, 1)
+  assert.equal(q.dropSentText.run(10).changes, 0)
+  assert.deepEqual(['s2', 'wait', 'in'].map(body), ['', 'text', 'text'])
+  db.close()
+})

@@ -517,7 +517,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       case 'GET /local/log': {                 // natter log: what this machine's agents sent and were sent
         const num = (/** @type {string} */ k) => Math.max(0, Math.floor(Number(u.searchParams.get(k))) || 0)
         const limit = Math.max(1, Math.min(num('limit') || 50, 1000))
-        const match = String(u.searchParams.get('with') || '').toLowerCase().slice(0, 300)
+        const match = String(u.searchParams.get('with') || '').slice(0, 300).replace(/[A-Z]/g, c => c.toLowerCase())   // as SQLite's lower(): ASCII only
         // `next` is where to ask from next time: after the last row given if there may be more, else now
         // (rows changed later than this answer come after it, whatever their rowid)
         const t = now()

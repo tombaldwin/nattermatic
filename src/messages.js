@@ -181,7 +181,18 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
    * message expires, and a session here is told at once.
    * @param {string} host @param {string} name
    */
-  const full = (host, name) => Number(q.waiting.get(host, name)?.n) >= cfg.maxWaiting || Number(q.stored.get()?.n) >= cfg.maxStoreBytes
+  const full = (host, name) => Number(q.waiting.get(host, name)?.n) >= cfg.maxWaiting || storeFull()
+  /** Is the store at its limit, once the text kept of sent messages (for natter log, and nothing else) is given up? */
+  const storeFull = () => {
+    const over = () => Number(q.stored.get()?.n) >= cfg.maxStoreBytes
+    if (!over()) return false
+    // oldest first, until there's a tenth of the limit to spare or none is left to wipe; when none was
+    // left, not looked for again for a minute (looking scans the table)
+    if (now() - noneLeftAt < 60_000) return true
+    while (Number(q.stored.get()?.n) >= cfg.maxStoreBytes * 0.9) if (!q.dropSentText.run(1000).changes) { noneLeftAt = now(); break }
+    return over()
+  }
+  let noneLeftAt = -Infinity
 
   /**
    * Store an incoming envelope durably. Returns 'live' | 'queued' | 'held' | 'expired' |

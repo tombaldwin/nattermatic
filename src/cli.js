@@ -75,7 +75,8 @@ destructive or security-sensitive a peer asks for.`,
   {
     name: 'log', args: '[--with <text>] [--limit <n>] [--follow]', summary: 'show the messages this machine\'s agents sent and were sent',
     help: `Shows the messages agents on this machine sent and were sent, oldest first (each is kept until
-it expires: after 7 days, unless ttlDays in config.json says otherwise), with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
+it expires: after 7 days, unless ttlDays in config.json says otherwise; if the store fills up, the
+text of sent messages goes first, oldest first, so keeping it never stops mail coming in), with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
 here is waiting for its session, shown (pushed into a live session, which gives no read receipt) or
 read (taken by its inbox). Conversations between two other machines aren't here: each machine keeps
 only its own agents' messages.
@@ -92,7 +93,9 @@ happens: each conversation, the machines and their agents, leases, and what's wa
 It's the same as natter log, laid out to watch. It reads only, and runs until you stop it (Ctrl-C).
 
 The page is served on 127.0.0.1 only, and only to the browser that opens the link printed here:
-the link works once, and the page then keeps a key of its own in that tab.
+the link works once, and the page then keeps a key of its own in that tab. The link is handed to
+the browser without going on a command line (where anyone on the machine could read it): on Linux,
+if someone else is logged in, it isn't opened for you; open it yourself.
 
   --port <n>   listen on this port (default: any free one)
   --no-open    print the link without opening a browser`,
@@ -102,7 +105,8 @@ the link works once, and the page then keeps a key of its own in that tab.
     help: `Runs the installer from nattermatic.com, as the install line does
 (curl -fsSL https://nattermatic.com/install.sh | sh): it keeps the network, settings and messages,
 and checks what it installs. The release comes from nattermatic.com, whatever version other machines
-say they run. Other machines are upgraded on each of them.
+say they run. Other machines are upgraded on each of them. It runs a script it downloads, so an
+agent runs it only once you agree.
 
   --check   only say whether there's a newer release
   --force   run the installer even if this machine is up to date`,

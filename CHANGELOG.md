@@ -8,7 +8,9 @@
   live session, which gives no read receipt) or read. `--follow` shows each new message and each
   change as it happens, `--with <text>` keeps to the addresses containing it, and `--json` prints
   one message per line. A sent message now keeps its text on the sending machine until it expires
-  (before, it was wiped once handed on); a copy held for another machine is still wiped. Text from
+  (before, it was wiped once handed on); if the store fills up, that text goes first, oldest first,
+  so it never makes the machine refuse mail. A copy held for another machine is still wiped. A
+  follower whose node stops says so and carries on when it's back, without starting the node again. Text from
   other machines is printed with control characters made harmless, so a message can't rewrite the
   terminal.
 - **`natter watch` shows the same live in a browser.** One page with each conversation, the
@@ -17,12 +19,17 @@
   the node). The link it prints works once: the page swaps its token for a session key kept in that
   tab (not a cookie, which every other server on 127.0.0.1 would be sent too). Requests must name the
   listener itself (so another site can't reach it by DNS rebinding), and message text is put on the
-  page only as text, under a policy that runs no script but its own.
+  page only as text, under a policy that runs no script but its own. The link goes to the browser
+  without going on a command line, where anyone on the machine could read it (on Linux with someone
+  else logged in, it's printed for you to open). Leases agents here hold on other machines are shown
+  too, and who's online elsewhere is asked once a minute, as that reaches every machine.
 - **`natter upgrade` upgrades this machine.** It runs the installer nattermatic.com serves, the same
   as the install line, so the release comes from there and not from what another machine says it
-  runs; `--check` only says whether there's a newer one. Agents offer it (with your agreement) in
-  place of the install line, and a session on a machine running an older nattermatic than another
-  machine on the network tells its user once, when it starts. The `network` tool and `natter
+  runs; `--check` only says whether there's a newer one. It fetches over https only, redirects
+  included. Agents offer it (with your agreement) in place of the install line. When another machine
+  says it runs a newer version, this one asks nattermatic.com, at most once a day, and if there's a
+  newer release the next session tells its user, once: what another machine says is a reason to
+  check, never proof. The `network` tool and `natter
   doctor` suggest it for machines that are behind, with the install line for versions without it.
 
 ## 0.4.9 — 2026-12-05

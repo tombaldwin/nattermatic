@@ -66,6 +66,32 @@ test('following: what is there first, then each new message in full and each cha
   assert.ok(asked.every(q => q.includes('with=api')))
 })
 
+test('following: a node that stops answering is said once, and it carries on from the same point when it\'s back', async () => {
+  let down = false, n = 0
+  const asked = /** @type {string[]} */ ([])
+  const fetchLog = async (/** @type {string} */ query) => {
+    asked.push(query)
+    if (down) throw new Error('connect ECONNREFUSED')
+    return { next: { t: 100, r: 0 }, messages: query.startsWith('?t=') && ++n === 3 ? [row({ seq: 2, id: 'z', body: 'later', updated_at: 150 })] : [] }
+  }
+  const out = /** @type {string[]} */ ([])
+  const ac = new AbortController()
+  const done = runLog(fetchLog, { follow: true, every: 2, print: s => out.push(s), signal: ac.signal })
+  const until = async (/** @type {() => boolean} */ f) => { while (!f()) await new Promise(r => setTimeout(r, 2)) }
+  await until(() => asked.length >= 2)
+  down = true
+  let at = asked.length
+  await until(() => asked.length >= at + 3)
+  down = false
+  at = asked.length
+  await until(() => asked.length >= at + 3)
+  ac.abort()
+  await done
+  assert.equal(out.filter(s => /isn't answering/.test(s)).length, 1)
+  assert.equal(out.filter(s => /answering again/.test(s)).length, 1)
+  assert.ok(asked.filter(q => q.startsWith('?t=')).every(q => q.startsWith('?t=100&r=0')))
+})
+
 test('--json lines escape what JSON leaves raw but a terminal would act on, and read back the same', () => {
   const v = { body: 'a\u009b2Jb\u202ec\u001bd' }
   const line = jsonLine(v)

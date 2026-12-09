@@ -293,3 +293,22 @@ test('mail queued under a name while two machines claim it waits, then goes to t
   assert.deepEqual(calls.map(c => [c.host, c.body.mine]), [['b.test', ['m1']]])
   db.close()
 })
+
+test('a full store gives up the text it kept of sent messages before it refuses mail, oldest first, and then looks again only after a minute', () => {
+  let bytes = 0, drops = 0, kept = 3
+  const n = node({ q: {
+    stored: { get: () => ({ n: bytes }) },
+    dropSentText: { run: () => { drops++; if (!kept) return { changes: 0 }; kept--; bytes -= 1 << 28; return { changes: 1 } } },
+  } })
+  bytes = (1 << 30) + 1                                                    // over the limit; one chunk of kept text brings it to 3/4
+  assert.equal(n.check(n.envelope(n.B), n.B.fp), 'ok', 'taken, once kept text was wiped')
+  assert.equal(kept, 2, 'wiped only until a tenth of the limit was spare')
+  bytes = 2 ** 31                                                          // full of what isn't kept text
+  assert.equal(n.messages.accept(n.envelope(n.B), undefined, undefined, n.B.fp), 'full')
+  const after = drops
+  assert.equal(n.messages.accept(n.envelope(n.B), undefined, undefined, n.B.fp), 'full')
+  assert.equal(drops, after, 'none left to wipe: not looked for again at once')
+  n.tick(61_000)
+  n.messages.accept(n.envelope(n.B), undefined, undefined, n.B.fp)
+  assert.ok(drops > after, 'looked again a minute later')
+})

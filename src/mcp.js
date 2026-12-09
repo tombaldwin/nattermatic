@@ -13,7 +13,7 @@ import { sanitizeName, errMsg, sleep, cmpVersion, VERSION, autonomy, autonomyRul
 import { invitePrompt, formatInvites } from './setup.js'
 import { launchFlags } from './wake.js'
 import { isPrintFlag } from './claude.js'
-import { upgradeNote, INSTALL_LINE } from './upgrade.js'
+import { sessionNote, INSTALL_LINE } from './upgrade.js'
 
 const log = (/** @type {unknown[]} */ ...a) => console.error('[nattermatic]', ...a)
 const MAX_READ = 80 << 10          // bytes of messages one inbox read returns: what Claude Code shows in full
@@ -161,9 +161,12 @@ export async function runAdapter(cfg, { name, poll = false, channel } = {}) {
     }
   })()
   const greeted = await Promise.race([helloP.then(() => true), sleep(8000).then(() => false)])
-  // an older nattermatic than another machine's: the session says so once. Asked once the node has
-  // answered (asked sooner, a node not running yet would be started twice), with a short wait
-  const behind = greeted ? await Promise.race([local.req('GET', '/local/status').then(st => upgradeNote(VERSION, st), () => ''), sleep(1500).then(() => '')]) : ''
+  // a newer release than this machine runs, which nattermatic.com confirms: the first session after
+  // that says so (sessionNote). Asked once the node has answered (asked sooner, a node not running yet
+  // would be started twice), with a short wait
+  // (only the status is waited for: the note marks the release told, so it's made only if it's used)
+  const st = greeted ? await Promise.race([local.req('GET', '/local/status').catch(() => null), sleep(1500).then(() => null)]) : null
+  const behind = st ? sessionNote(cfg.dir, VERSION, st).note : ''
 
   // the name can change if the session reconnects and its name is taken: the tools report the current one
   const instructions = poll

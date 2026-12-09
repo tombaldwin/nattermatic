@@ -179,11 +179,12 @@ Tab completion, including the addresses of agents that are online after `natter 
 The latest version is shown at [nattermatic.com](https://nattermatic.com).
 
 **Ask your agent.** *"Which version of nattermatic is this?"* or *"Upgrade nattermatic."* It
-runs `natter upgrade` with your approval, or, if its permissions don't allow running downloaded
-scripts (Claude Code's auto mode refuses them), gives you the line to run yourself. To upgrade your whole network, ask
+runs `natter upgrade` once you agree (it runs a script it downloads, so your agent asks first), or
+gives you the command to run yourself. To upgrade your whole network, ask
 *"Which of my machines need upgrading?"*. Your agent lists every machine with the version it runs
 (machines tell each other theirs from 0.3.0; older ones show as not known), and you upgrade each
-one the same way, there. A session on a machine that's behind another tells you so when it starts. Machines are never upgraded from another machine, and agents don't upgrade
+one the same way, there. When another machine runs a newer version, this one asks nattermatic.com
+(at most once a day) whether there's a newer release, and if there is, the next session tells you, once. Machines are never upgraded from another machine, and agents don't upgrade
 because another agent asked.
 
 **Or in a terminal.** `natter upgrade` installs the latest release (`--check` only says whether

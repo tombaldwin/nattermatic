@@ -113,13 +113,17 @@ function renderState(s) {
     li.append(agents)
     m.append(li)
   }
+  // who's online elsewhere is asked for once a minute (it reaches every machine)
+  if (s.peers_at && s.machines.length > 1) m.append(el('li', 'quiet', `online as of ${new Date(s.peers_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`))
   const l = $('leases')
   l.replaceChildren()
   if (failed.has('leases')) l.append(el('li', 'quiet bad', 'couldn\'t be read just now'))
   else if (!s.leases.length) l.append(el('li', 'quiet', 'none held'))
   for (const x of s.leases) {
     const li = el('li', 'lease')
-    li.append(el('div', 'lres', x.resource), el('div', 'lwho', `${x.holder} · ${Math.max(1, Math.round(x.left_s / 60))} min left`))
+    // one an agent here holds on another machine: that machine keeps the time left
+    const left = x.left_s == null ? `kept by ${x.resource.slice(x.resource.lastIndexOf('@') + 1)}` : `${Math.max(1, Math.round(x.left_s / 60))} min left`
+    li.append(el('div', 'lres', x.resource), el('div', 'lwho', `${x.holder} · ${left}`))
     if (x.note) li.append(el('div', 'lnote', x.note))
     l.append(li)
   }

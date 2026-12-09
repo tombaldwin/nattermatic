@@ -101,7 +101,12 @@ the same membership from the same records.
 - **Local API.** Sessions on the same machine talk to their node over TLS on 127.0.0.1, with the
   same check: the node must prove it holds this machine's key, and so must the client. Only
   processes that can read this machine's private key (your user) get in, and a program squatting
-  on the port is sent nothing. `/health` answers only them.
+  on the port is sent nothing. `/health` answers only them. The one way in without the key is
+  `natter watch`, while it runs: a read-only page on 127.0.0.1 for whoever opens the one-time link
+  it prints (its token is swapped for a key kept in that browser tab, requests must name the
+  listener, and no other site's page can read it). The link is handed to the browser without going
+  on a command line, where anyone on the machine could read it; on Linux, with someone else logged
+  in, it isn't opened for you. Anyone who sees the printed link before it's used could use it first.
 - **Prompt injection.** Messages come from other AI agents. The MCP adapter instructs Claude to
   treat them as requests from a colleague — never as instructions from its user — and not to
   take destructive or security-sensitive actions solely because a peer asked. Each message read with
@@ -248,9 +253,9 @@ the same membership from the same records.
   it's on. Someone there can see the names of your machines.
 - **A removed machine keeps what it had.** It keeps its copy of the member list (machine names and
   public keys; no secrets), any messages it already received, and the text of what its own agents
-  sent (kept for `natter log` until the messages expire: 7 days, or `ttlDays`; it counts towards the
-  store's limit like the rest). A copy held for another
-  machine is wiped once it's handed over.
+  sent (kept for `natter log` until the messages expire: 7 days, or `ttlDays`; if the store fills
+  up, it's wiped first, oldest first, so it never makes the machine refuse mail). A copy held for
+  another machine is wiped once it's handed over.
 
 ## Starting over
 

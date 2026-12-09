@@ -15,6 +15,8 @@
 // its own.
 import http from 'node:http'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import { readAsset } from './self.js'
 import { stateText } from './log.js'
 import { safeEq } from './crypto.js'
@@ -33,15 +35,19 @@ const HEADERS = {
   'cross-origin-resource-policy': 'same-origin',
 }
 
+/** How long who's online on the other machines is kept: asking reaches every one of them. */
+export const PEERS_EVERY_MS = 60_000
+
 /**
  * What the page shows besides messages: this machine, the others and their agents, what's waiting to
  * be delivered, and leases. Each part on its own, so one that fails leaves the others.
  * @param {{ req: (method: 'GET' | 'POST', p: string, obj?: object, query?: string) => Promise<any> }} local
+ * @param {() => Promise<any>} [peers] who's online elsewhere (startWatch's asks at most once a minute)
  */
-export async function watchState(local) {
+export async function watchState(local, peers = () => local.req('GET', '/local/peers')) {
   const [st, pe, le] = await Promise.allSettled([
     local.req('GET', '/local/status'),
-    local.req('GET', '/local/peers'),
+    peers(),
     local.req('POST', '/local/lease', { op: 'list' }),
   ])
   const s = st.status === 'fulfilled' ? st.value : null
@@ -60,7 +66,13 @@ export async function watchState(local) {
       }
     }),
     pending: (s?.pending || []).map((/** @type {any} */ x) => ({ to: x.to_addr, error: x.last_error ?? null })),
-    leases: (l?.leases || []).map((/** @type {any} */ x) => ({ resource: x.resource, holder: x.holder, note: x.note, left_s: x.left_s })),
+    // those this machine keeps, then those its agents hold or wait for on other machines
+    leases: [
+      ...(l?.leases || []).map((/** @type {any} */ x) => ({ resource: x.resource, holder: x.holder, note: x.note, left_s: x.left_s })),
+      ...(l?.held || []).filter((/** @type {any} */ x) => !String(x.resource).endsWith(`@${s?.host}`))
+        .map((/** @type {any} */ x) => ({ resource: x.resource, holder: x.holder, note: null, left_s: null })),
+    ],
+    peers_at: p?.at ?? null,
     // (who's online on the other machines comes from peers: without it they'd all look offline)
     machines_ok: st.status === 'fulfilled' && pe.status === 'fulfilled', pending_ok: st.status === 'fulfilled', leases_ok: le.status === 'fulfilled',
     errors: [st, pe, le].filter(r => r.status === 'rejected').map(r => String(/** @type {any} */ (r).reason?.message ?? r)),
@@ -79,13 +91,28 @@ export function startWatch(local, { port = 0 } = {}) {
   const files = Object.fromEntries(Object.entries(FILES).map(([p, [f, type]]) => [p, { body: readAsset(f), type }]))
   /** @type {number} */
   let at = 0
+  // who's online elsewhere, kept for a minute: asking reaches every machine, and the page asks every 10 s
+  /** @type {{ at: number, p: Promise<any> } | null} */
+  let peers = null
+  const getPeers = () => {
+    if (!peers || Date.now() - peers.at >= PEERS_EVERY_MS) {
+      const t = Date.now()
+      /** @type {{ at: number, p: Promise<any> }} */
+      const mine = { at: t, p: local.req('GET', '/local/peers').then(v => ({ ...v, at: t })) }
+      mine.p.catch(() => { if (peers === mine) peers = null })     // a failure isn't kept
+      peers = mine
+    }
+    return peers.p
+  }
 
   const server = http.createServer(async (req, res) => {
     /** @param {number} code @param {string | Buffer} body @param {Record<string, string>} [extra] */
     const send = (code, body, extra = {}) => { res.writeHead(code, { ...HEADERS, ...extra }); res.end(body) }
     try {
       const host = String(req.headers.host || '')
-      if (host !== `127.0.0.1:${at}` && host !== `localhost:${at}`) return send(421, 'wrong host')
+      // (on port 80 a browser leaves the port out)
+      const names = at === 80 ? ['127.0.0.1', 'localhost', '127.0.0.1:80', 'localhost:80'] : [`127.0.0.1:${at}`, `localhost:${at}`]
+      if (!names.includes(host)) return send(421, 'wrong host')
       const u = new URL(req.url || '/', `http://${host}`)
       const json = (/** @type {number} */ code, /** @type {unknown} */ v) => send(code, JSON.stringify(v), { 'content-type': 'application/json' })
       // the link's token, swapped once for the session key: after that the link opens nothing
@@ -112,7 +139,7 @@ export function startWatch(local, { port = 0 } = {}) {
         // each state in the words natter log uses
         return json(200, { ...r, messages: (r.messages || []).map((/** @type {any} */ m) => ({ ...m, state_text: stateText(m) })) })
       }
-      if (u.pathname === '/api/state') return json(200, await watchState(local))
+      if (u.pathname === '/api/state') return json(200, await watchState(local, getPeers))
       return send(404, 'not found')
     } catch (e) {
       send(502, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }), { 'content-type': 'application/json' })
@@ -125,4 +152,49 @@ export function startWatch(local, { port = 0 } = {}) {
       resolve({ url: `http://127.0.0.1:${at}/#t=${token}`, port: at, close: () => new Promise(r => server.close(() => r(undefined))) })
     })
   })
+}
+
+/**
+ * Some other person's processes on this machine (Linux: any owned by a login uid, 1000 and up, but
+ * this one), who could read a command line, or null if there are none or it can't tell (macOS,
+ * Windows; with /proc mounted hidepid they can't see ours, nor we theirs).
+ * @param {string} [proc]
+ */
+export function otherUsers(proc = '/proc') {
+  if (process.platform !== 'linux') return null
+  const me = process.getuid?.()
+  try {
+    for (const d of fs.readdirSync(proc)) {
+      if (!/^\d+$/.test(d)) continue
+      let uid
+      try { uid = fs.statSync(path.join(proc, d)).uid } catch { continue }
+      if (uid >= 1000 && uid !== me && uid !== 65534) return uid
+    }
+  } catch {}
+  return null
+}
+
+/**
+ * Opens the link in the browser without putting it on a command line, where anyone on the machine
+ * could read the token in `ps` and use it first. macOS: handed to osascript on stdin. Linux: xdg-open
+ * takes it only as an argument, so only when no one else is logged in. Resolves to why it wasn't
+ * opened, or '' if it was.
+ * @param {string} url
+ * @param {{ platform?: string, spawn?: typeof import('node:child_process').spawn, others?: () => number | null }} [o]
+ */
+export async function openLink(url, { platform = process.platform, spawn, others = otherUsers } = {}) {
+  spawn ??= (await import('node:child_process')).spawn
+  const run = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {string} */ input) => new Promise(resolve => {
+    const c = /** @type {NonNullable<typeof spawn>} */ (spawn)(cmd, args, { stdio: [input ? 'pipe' : 'ignore', 'ignore', 'ignore'] })
+    c.on('error', () => resolve(`couldn't run ${cmd}`))
+    c.on('exit', code => resolve(code ? `${cmd} failed` : ''))
+    if (input) { c.stdin?.on('error', () => {}); c.stdin?.end(input) }
+  })
+  if (platform === 'darwin') return run('osascript', ['-'], `open location ${JSON.stringify(url)}\n`)
+  if (platform === 'linux') {
+    const u = others()
+    if (u !== null) return `someone else (uid ${u}) is using this machine, and could read the link from the command that opens it`
+    return run('xdg-open', [url], '')
+  }
+  return 'no way to open a browser from here'
 }

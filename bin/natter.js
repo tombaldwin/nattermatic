@@ -176,12 +176,13 @@ async function main() {
       const limit = flags.limit === undefined ? 50 : Number(flags.limit)
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) usage('--limit takes a whole number from 1 to 1000')
       const local = await client()
+      if (flags.follow) local.startIfNone = false   // a node stopped meanwhile is reported, not started again
       const { runLog, jsonLine } = await import('../src/log.js')
       /** @param {any} r */
       const json = r => console.log(jsonLine({ id: r.id, from: r.from_addr, to: r.to_addr, sent_at: r.sent_at, state: r.state, role: r.role, body: r.body }))
       return runLog(query => local.req('GET', '/local/log', undefined, query), {
         match: flags.with || '', limit, follow: !!flags.follow,
-        ...(flags.json ? { print: () => {}, onRow: json } : {}),
+        ...(flags.json ? { print: (/** @type {string} */ s) => console.error(s), onRow: json } : {}),   // notes to stderr, messages to stdout
       })
     }
     case 'watch': {
@@ -189,12 +190,13 @@ async function main() {
       const port = flags.port === undefined ? 0 : Number(flags.port)
       if (!Number.isInteger(port) || port < 0 || port > 65535) usage('--port takes a port number')
       const local = await client()
-      const { startWatch } = await import('../src/watch.js')
+      local.startIfNone = false     // a viewer: if the node is stopped, it says so, and doesn't start it again
+      const { startWatch, openLink } = await import('../src/watch.js')
       const w = await startWatch(local, { port })
       console.log(`Watching this machine's agents at:\n\n    ${w.url}\n\nThe link works once, in one browser tab. Ctrl-C to stop.`)
       if (!flags['no-open']) {
-        const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? '' : 'xdg-open'
-        if (opener) { const { spawn } = await import('node:child_process'); spawn(opener, [w.url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref() }
+        const why = await openLink(w.url)
+        if (why) console.log(`\nNot opened in a browser (${why}): open the link yourself.`)
       }
       await new Promise(res => { process.once('SIGINT', res); process.once('SIGTERM', res) })
       await w.close()
@@ -203,7 +205,9 @@ async function main() {
     case 'upgrade': {
       if (pos.length) throw new Error('usage: natter upgrade [--check] [--force]')
       const { upgrade } = await import('../src/upgrade.js')
-      process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force })
+      let dir
+      try { dir = loadConfig().dir } catch {}            // set up or not, it upgrades; where to note the latest release
+      process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force, dir })
       return
     }
     case 'who': {

@@ -85,10 +85,19 @@ export async function runLog(fetchLog, { match = '', limit = 50, follow = false,
   const seen = new Map()
   if (!messages.length) print(match ? `No messages to or from "${match}" here.` : 'No messages here yet.')
   for (const r of messages) { show(r); seen.set(r.id, stateText(r)) }
+  let down = false
   while (follow && !signal?.aborted) {
     await new Promise(res => setTimeout(res, every))
     for (let more = true; more && !signal?.aborted;) {
-      const got = await fetchLog(`?t=${next.t}&r=${next.r}&limit=1000${w}`)
+      let got
+      // the node stopped, or is restarting: say so once, and carry on from the same point when it's back
+      try { got = await fetchLog(`?t=${next.t}&r=${next.r}&limit=1000${w}`) } catch (e) {
+        if (!down) print(`(this machine's node isn't answering: ${e instanceof Error ? e.message : e}. Still trying.)`)
+        down = true
+        break
+      }
+      if (down) print('(the node is answering again)')
+      down = false
       next = got.next
       more = got.messages.length === 1000   // there may be more right behind: ask again now
       for (const r of got.messages) {
