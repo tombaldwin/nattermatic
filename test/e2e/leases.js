@@ -120,13 +120,18 @@ await run(async () => {
     await sleep(1500)                                    // several renewal passes, with the session active
     assert.match(check('a', 'deploy'), /is free/, 'a break stays broken')
     // lease run: held while it runs, refused while someone else holds it, free after
-    const run = spawn(EXE, [...PRE, 'lease', 'run', 'restore', '--note', 'restoring', '--', 'sleep', '4'], { env: envFor('a'), stdio: 'ignore' })
+    // the command runs until the test lets it end, so a slow machine can't end it before the checks
+    const done = path.join(os.tmpdir(), `natter-e2e-run-${process.pid}`)
+    fs.rmSync(done, { force: true })
+    const run = spawn(EXE, [...PRE, 'lease', 'run', 'restore', '--note', 'restoring', '--', 'sh', '-c', 'while [ ! -e "$0" ]; do sleep 0.1; done', done], { env: envFor('a'), stdio: 'ignore' })
     await waitFor(() => /held by/.test(check('a', 'restore')), 5000, 'the run to hold it')
     const busy = spawnSync(EXE, [...PRE, 'lease', 'run', 'restore@a.test', '--', 'true'], { env: envFor('b'), encoding: 'utf8' })
     assert.equal(busy.status, 75, 'refused while held'); assert.match(busy.stderr, /not started: restore@a\.test is held by .*a running command/)
     await sleep(3000)
     assert.match(check('a', 'restore'), /held by/, 'still held past its 2.4 s ttl: renewed while it runs')
-    await new Promise(r => run.once('exit', r))
+    fs.writeFileSync(done, '')
+    await new Promise(r => run.exitCode !== null ? r(null) : run.once('exit', r))
+    fs.rmSync(done, { force: true })
     assert.equal(run.exitCode, 0)
     assert.equal(spawnSync(EXE, [...PRE, 'lease', 'check', 'restore'], { env: envFor('a') }).status, 0, 'released when it ended')
     // the command after -- is run as it is, even with options natter has too; without -- nothing runs
