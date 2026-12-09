@@ -4,15 +4,19 @@
 // connection (node.js, tls.js). So this is a small process of its own, holding a Local client like any
 // other command, that serves the page and passes on the few reads it needs. It changes nothing.
 //
-// Who may read it: it listens on 127.0.0.1 only, on a port of its own; the link it prints carries a
-// token, swapped on first use for a cookie (HttpOnly, SameSite=Strict) and taken out of the address
-// bar. Every other request needs that cookie and a Host header naming this listener, so another site
-// open in the browser can neither read it nor reach it through DNS rebinding. The page shows text from
+// Who may read it: it listens on 127.0.0.1 only, on a port of its own. The link it prints carries a
+// token in its fragment (never sent to a server). The page swaps it, once, for a session key, which it
+// keeps in sessionStorage (this origin's, port included) and sends in a header with each read. Not a
+// cookie: cookies aren't kept apart by port, so any other server on 127.0.0.1 would be sent one. After
+// the swap the link opens nothing, wherever it was copied. Every request must also name this listener
+// in its Host header (against DNS rebinding), and another site's page can't send the header without a
+// preflight this server refuses. The page and its script hold nothing secret. The page shows text from
 // other machines' agents only as text (textContent, never HTML), under a CSP that runs no script but
 // its own.
 import http from 'node:http'
 import crypto from 'node:crypto'
 import { readAsset } from './self.js'
+import { stateText } from './log.js'
 
 // the page's files: in the package under src/watch/, and embedded in the macOS app under the same names
 const FILES = /** @type {const} */ ({
@@ -56,6 +60,7 @@ export async function watchState(local) {
     }),
     pending: (s?.pending || []).map((/** @type {any} */ x) => ({ to: x.to_addr, error: x.last_error ?? null })),
     leases: (l?.leases || []).map((/** @type {any} */ x) => ({ resource: x.resource, holder: x.holder, note: x.note, left_s: x.left_s })),
+    machines_ok: st.status === 'fulfilled', pending_ok: st.status === 'fulfilled', leases_ok: le.status === 'fulfilled',
     errors: [st, pe, le].filter(r => r.status === 'rejected').map(r => String(/** @type {any} */ (r).reason?.message ?? r)),
   }
 }
@@ -67,16 +72,17 @@ function same(a, b) {
 }
 
 /**
- * Starts the page's server. Resolves once it listens, with the link to open (carrying the token).
+ * Starts the page's server. Resolves once it listens, with the link to open (its fragment carrying the token).
  * @param {{ req: (method: 'GET' | 'POST', p: string, obj?: object, query?: string) => Promise<any> }} local
  * @param {{ port?: number }} [o]
  */
 export function startWatch(local, { port = 0 } = {}) {
-  const token = crypto.randomBytes(24).toString('base64url')
+  /** the link's token until the page swaps it, then null; and the session key it got for it */
+  let token = /** @type {string | null} */ (crypto.randomBytes(24).toString('base64url'))
+  let key = /** @type {string | null} */ (null)
   const files = Object.fromEntries(Object.entries(FILES).map(([p, [f, type]]) => [p, { body: readAsset(f), type }]))
   /** @type {number} */
   let at = 0
-  const cookie = () => `natter_watch_${at}`
 
   const server = http.createServer(async (req, res) => {
     /** @param {number} code @param {string | Buffer} body @param {Record<string, string>} [extra] */
@@ -84,19 +90,22 @@ export function startWatch(local, { port = 0 } = {}) {
     try {
       const host = String(req.headers.host || '')
       if (host !== `127.0.0.1:${at}` && host !== `localhost:${at}`) return send(421, 'wrong host')
-      if (req.method !== 'GET') return send(405, 'read only', { allow: 'GET' })
       const u = new URL(req.url || '/', `http://${host}`)
-      // the link's token, once: swapped for a cookie, and out of the address bar and history
-      const t = u.searchParams.get('t')
-      if (u.pathname === '/' && t !== null) {
-        if (!same(t, token)) return send(403, 'This link is not valid: run natter watch again for a new one.', { 'content-type': 'text/plain; charset=utf-8' })
-        return send(303, '', { location: '/', 'set-cookie': `${cookie()}=${token}; HttpOnly; SameSite=Strict; Path=/` })
+      const json = (/** @type {number} */ code, /** @type {unknown} */ v) => send(code, JSON.stringify(v), { 'content-type': 'application/json' })
+      // the link's token, swapped once for the session key: after that the link opens nothing
+      if (req.method === 'POST' && u.pathname === '/api/session') {
+        const t = String(req.headers['x-natter-link'] || '')
+        if (!token || !t || !same(t, token)) return json(403, { error: 'This link has been used, or isn\'t this one\'s: run natter watch again for a new one.' })
+        token = null
+        key = crypto.randomBytes(24).toString('base64url')
+        return json(200, { key })
       }
-      const got = (String(req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(`${cookie()}=`)) || '').slice(cookie().length + 1)
-      if (!got || !same(got, token)) return send(403, 'Open the link natter watch printed.', { 'content-type': 'text/plain; charset=utf-8' })
-
+      if (req.method !== 'GET') return send(405, 'read only', { allow: 'GET' })
+      // the page and its files hold nothing secret
       const file = files[/** @type {keyof typeof FILES} */ (u.pathname)]
       if (file) return send(200, file.body, { 'content-type': file.type })
+      const auth = String(req.headers.authorization || '')
+      if (!key || !auth.startsWith('Bearer ') || !same(auth.slice(7), key)) return json(403, { error: 'Open the link natter watch printed (it works once).' })
       if (u.pathname === '/api/log') {
         const q = new URLSearchParams()
         for (const k of ['after', 'changed', 'limit']) {
@@ -104,9 +113,10 @@ export function startWatch(local, { port = 0 } = {}) {
           if (v !== null && /^\d{1,16}$/.test(v)) q.set(k, v)
         }
         const r = await local.req('GET', '/local/log', undefined, `?${q}`)
-        return send(200, JSON.stringify(r), { 'content-type': 'application/json' })
+        // each state in the words natter log uses
+        return json(200, { ...r, messages: (r.messages || []).map((/** @type {any} */ m) => ({ ...m, state_text: stateText(m) })) })
       }
-      if (u.pathname === '/api/state') return send(200, JSON.stringify(await watchState(local)), { 'content-type': 'application/json' })
+      if (u.pathname === '/api/state') return json(200, await watchState(local))
       return send(404, 'not found')
     } catch (e) {
       send(502, JSON.stringify({ error: e instanceof Error ? e.message : String(e) }), { 'content-type': 'application/json' })
@@ -116,7 +126,7 @@ export function startWatch(local, { port = 0 } = {}) {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', () => {
       at = /** @type {import('node:net').AddressInfo} */ (server.address()).port
-      resolve({ url: `http://127.0.0.1:${at}/?t=${token}`, port: at, close: () => new Promise(r => server.close(() => r(undefined))) })
+      resolve({ url: `http://127.0.0.1:${at}/#t=${token}`, port: at, close: () => new Promise(r => server.close(() => r(undefined))) })
     })
   })
 }

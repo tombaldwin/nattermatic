@@ -35,6 +35,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 -app
 .machine.up .led { background: var(--ok); }
 .magents { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0 16px; }
 .quiet { color: var(--muted); font-size: 13px; }
+.quiet.bad { color: var(--bad); }
 .lease, .pend { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .lres { font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
 .lwho, .lnote { color: var(--muted); }

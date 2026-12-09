@@ -176,9 +176,9 @@ async function main() {
       const limit = flags.limit === undefined ? 50 : Number(flags.limit)
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) usage('--limit takes a whole number from 1 to 1000')
       const local = await client()
-      const { runLog } = await import('../src/log.js')
+      const { runLog, jsonLine } = await import('../src/log.js')
       /** @param {any} r */
-      const json = r => console.log(JSON.stringify({ id: r.id, from: r.from_addr, to: r.to_addr, sent_at: r.sent_at, state: r.state, role: r.role, body: r.body }))
+      const json = r => console.log(jsonLine({ id: r.id, from: r.from_addr, to: r.to_addr, sent_at: r.sent_at, state: r.state, role: r.role, body: r.body }))
       return runLog(query => local.req('GET', '/local/log', undefined, query), {
         match: flags.with || '', limit, follow: !!flags.follow,
         ...(flags.json ? { print: () => {}, onRow: json } : {}),
@@ -191,7 +191,7 @@ async function main() {
       const local = await client()
       const { startWatch } = await import('../src/watch.js')
       const w = await startWatch(local, { port })
-      console.log(`Watching this machine's agents at:\n\n    ${w.url}\n\nThe link works once, in one browser. Ctrl-C to stop.`)
+      console.log(`Watching this machine's agents at:\n\n    ${w.url}\n\nThe link works once, in one browser tab. Ctrl-C to stop.`)
       if (!flags['no-open']) {
         const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? '' : 'xdg-open'
         if (opener) { const { spawn } = await import('node:child_process'); spawn(opener, [w.url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref() }

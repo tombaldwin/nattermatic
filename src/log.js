@@ -13,6 +13,16 @@ export function clean(s) {
 }
 
 /**
+ * A message as one JSON line, with every character a terminal could act on escaped (JSON.stringify
+ * leaves C1 controls and bidi overrides raw): the same data, read back by any JSON parser.
+ * @param {object} v
+ */
+export function jsonLine(v) {
+  // eslint-disable-next-line no-control-regex
+  return JSON.stringify(v).replace(/[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+/**
  * Where a message has got to, in words. A message shown in a channel session has no read receipt
  * (Claude Code gives none), so it says "shown"; only one an inbox read took says "read". A sent
  * message says "sent" once it has left this machine, for its machine or for one holding a copy: the

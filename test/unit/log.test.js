@@ -2,7 +2,7 @@
 // terminal as control characters, and that following shows new messages and changes once each.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clean, stateText, formatMessage, runLog } from '../../src/log.js'
+import { clean, stateText, formatMessage, runLog, jsonLine } from '../../src/log.js'
 
 /** @param {Partial<import('../../src/log.js').LogRow>} o @returns {import('../../src/log.js').LogRow} */
 const row = o => ({ seq: 1, id: 'm1', role: 'outbox', from_addr: 'me@a.local', to_addr: 'api@b.local', body: 'hello', sent_at: 0, updated_at: 0, state: 'forwarded', last_error: null, ...o })
@@ -57,4 +57,11 @@ test('following: what is there first, then each new message and each change once
   assert.ok(out.some(s => /↳ to api@b\.local: sent/.test(s)))
   assert.ok(out.some(s => /api@b\.local → me@a\.local {2}\[shown\]\n {4}back/.test(s)))
   assert.ok(asked.every(q => q.includes('with=api')))
+})
+
+test('--json lines escape what JSON leaves raw but a terminal would act on, and read back the same', () => {
+  const v = { body: 'a\u009b2Jb\u202ec\u001bd' }
+  const line = jsonLine(v)
+  assert.ok(!/[\u0000-\u001f\u007f-\u009f\u202a-\u202e]/.test(line), line)
+  assert.deepEqual(JSON.parse(line), v)
 })

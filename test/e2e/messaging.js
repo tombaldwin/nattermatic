@@ -57,21 +57,22 @@ await run(async () => {
     try {
       let out = ''
       w.stdout.on('data', d => { out += d })
-      await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\/\?t=\S+/.test(out), 8000, 'the link')
-      const link = new URL(/http:\/\/127\.0\.0\.1:\d+\/\?t=\S+/.exec(out)[0])
+      await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\/#t=\S+/.test(out), 8000, 'the link')
+      const link = new URL(/http:\/\/127\.0\.0\.1:\d+\/#t=\S+/.exec(out)[0])
       const base = `http://127.0.0.1:${link.port}`
-      assert.equal((await fetch(`${base}/`)).status, 403, 'not without the link')
-      const first = await fetch(link, { redirect: 'manual' })
-      assert.equal(first.status, 303)
-      const cookie = String(first.headers.get('set-cookie')).split(';')[0]
       for (const p of ['/', '/app.js', '/app.css']) {
-        const r = await fetch(`${base}${p}`, { headers: { cookie } })
+        const r = await fetch(`${base}${p}`)
         assert.equal(r.status, 200, `${p} (embedded in the app too)`)
         assert.ok((await r.text()).length > 100)
       }
-      const log = await (await fetch(`${base}/api/log?limit=50`, { headers: { cookie } })).json()
-      assert.ok(log.messages.some(m => m.body === 'hello bob' && m.to_addr === 'bob@b.test'))
-      const state = await (await fetch(`${base}/api/state`, { headers: { cookie } })).json()
+      assert.equal((await fetch(`${base}/api/log`)).status, 403, 'not without the link')
+      const swap = () => fetch(`${base}/api/session`, { method: 'POST', headers: { 'x-natter-link': link.hash.slice(3) } })
+      const { key } = await (await swap()).json()
+      assert.equal((await swap()).status, 403, 'the link works once')
+      const headers = { authorization: `Bearer ${key}` }
+      const log = await (await fetch(`${base}/api/log?limit=50`, { headers })).json()
+      assert.ok(log.messages.some(m => m.body === 'hello bob' && m.to_addr === 'bob@b.test' && m.state_text === 'sent'))
+      const state = await (await fetch(`${base}/api/state`, { headers })).json()
       assert.equal(state.host, 'a.test')
     } finally { w.kill() }
   })

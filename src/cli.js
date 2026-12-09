@@ -74,8 +74,8 @@ destructive or security-sensitive a peer asks for.`,
   },
   {
     name: 'log', args: '[--with <text>] [--limit <n>] [--follow]', summary: 'show the messages this machine\'s agents sent and were sent',
-    help: `Shows the messages agents on this machine sent and were sent in the last 7 days, oldest first,
-with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
+    help: `Shows the messages agents on this machine sent and were sent, oldest first (each is kept until
+it expires: after 7 days, unless ttlDays in config.json says otherwise), with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
 here is waiting for its session, shown (pushed into a live session, which gives no read receipt) or
 read (taken by its inbox). Conversations between two other machines aren't here: each machine keeps
 only its own agents' messages.
@@ -92,7 +92,7 @@ happens: each conversation, the machines and their agents, leases, and what's wa
 It's the same as natter log, laid out to watch. It reads only, and runs until you stop it (Ctrl-C).
 
 The page is served on 127.0.0.1 only, and only to the browser that opens the link printed here:
-the link works once, and the page then needs the cookie it set.
+the link works once, and the page then keeps a key of its own in that tab.
 
   --port <n>   listen on this port (default: any free one)
   --no-open    print the link without opening a browser`,

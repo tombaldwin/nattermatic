@@ -248,7 +248,8 @@ the same membership from the same records.
   it's on. Someone there can see the names of your machines.
 - **A removed machine keeps what it had.** It keeps its copy of the member list (machine names and
   public keys; no secrets), any messages it already received, and the text of what its own agents
-  sent (kept for `natter log` until the messages expire, after 7 days). A copy held for another
+  sent (kept for `natter log` until the messages expire: 7 days, or `ttlDays`; it counts towards the
+  store's limit like the rest). A copy held for another
   machine is wiped once it's handed over.
 
 ## Starting over

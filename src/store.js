@@ -66,6 +66,7 @@ export function openStore(file) {
     CREATE INDEX IF NOT EXISTS ix_inbox ON messages(role, to_name, state);
     CREATE INDEX IF NOT EXISTS ix_expiry ON messages(state, expires_at);
     CREATE INDEX IF NOT EXISTS ix_waiting ON messages(to_host, to_name) WHERE state IN ('pending','queued');
+    CREATE INDEX IF NOT EXISTS ix_changed ON messages(updated_at);
     CREATE TABLE IF NOT EXISTS peers(
       host TEXT PRIMARY KEY, addr TEXT, last_seen INTEGER NOT NULL, configured INTEGER NOT NULL DEFAULT 0,
       alias_of TEXT);
@@ -122,8 +123,10 @@ export function queries(db) {
     // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
     // notices written in this node's words. Newest first: the messages after rowid `after`, and those
     // changed since `changed`; `match` (lower case, '' for all) in either address
+    // (two lookups each on an index, so a poll once a second doesn't walk the whole store)
     log: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
-      WHERE role IN ('outbox','inbox') AND (rowid > ? OR updated_at >= ?)
+      WHERE rowid IN (SELECT rowid FROM messages WHERE rowid > ? UNION SELECT rowid FROM messages WHERE updated_at >= ?)
+        AND role IN ('outbox','inbox')
         AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
       ORDER BY rowid DESC LIMIT ?`),
     waiting: db.prepare(`SELECT count(*) n FROM messages WHERE to_host=? AND to_name=? AND state IN ('pending','queued')`),

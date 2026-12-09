@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **`natter log` shows what this machine's agents said to each other.** Every message an agent here
-  sent or was sent in the last 7 days, oldest first, with where it has got to: a sent message is
+  sent or was sent and still has (until messages expire: 7 days, unless `ttlDays` says otherwise), oldest first, with where it has got to: a sent message is
   waiting, sent or failed; one for an agent here is waiting for its session, shown (pushed into a
   live session, which gives no read receipt) or read. `--follow` shows each new message and each
   change as it happens, `--with <text>` keeps to the addresses containing it, and `--json` prints
@@ -14,7 +14,8 @@
 - **`natter watch` shows the same live in a browser.** One page with each conversation, the
   machines and their agents, leases, and what's waiting to be delivered, updating as agents talk.
   It's a small read-only server of its own on 127.0.0.1 (a browser can't prove the machine's key to
-  the node): the link it prints works once and swaps its token for a cookie, requests must name the
+  the node). The link it prints works once: the page swaps its token for a session key kept in that
+  tab (not a cookie, which every other server on 127.0.0.1 would be sent too). Requests must name the
   listener itself (so another site can't reach it by DNS rebinding), and message text is put on the
   page only as text, under a policy that runs no script but its own.
 - **`natter upgrade` upgrades this machine.** It runs the installer nattermatic.com serves, the same

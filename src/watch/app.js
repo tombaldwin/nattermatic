@@ -15,9 +15,10 @@ const messages = new Map()      // id -> row
 let after = 0, changed = null, here = null
 let selected = null             // a conversation's key, or null for everything
 
-function stateOf(r) {
-  if (r.role === 'outbox') return { pending: ['waiting to send', 'wait'], forwarded: ['sent', 'ok'], failed: ['failed', 'bad'], expired: ['expired', 'bad'] }[r.state] || [r.state, '']
-  return { queued: ['waiting for its session', 'wait'], pushed: ['shown', 'ok'], delivered: ['read', 'ok'], expired: ['expired unread', 'bad'] }[r.state] || [r.state, '']
+// the words come from the server (as natter log puts them); only the colour is chosen here
+function kindOf(r) {
+  if (r.state === 'failed' || r.state === 'expired') return 'bad'
+  return r.state === 'pending' || r.state === 'queued' ? 'wait' : 'ok'
 }
 const keyOf = r => [r.from_addr, r.to_addr].sort().join('  ⇄  ')
 function hue(s) { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) % 360; return h }
@@ -37,9 +38,7 @@ function card(r) {
   li.dataset.id = r.id
   const head = el('div', 'head')
   head.append(agentChip(r.from_addr), el('span', 'arrow', '→'), agentChip(r.to_addr))
-  const [text, kind] = stateOf(r)
-  const st = el('span', `state ${kind}`, text)
-  st.title = r.last_error || ''
+  const st = el('span', `state ${kindOf(r)}`, r.state_text || r.state)
   head.append(el('span', 'grow'), st, el('time', 'when', when(r.sent_at)))
   const body = el('div', 'body', r.body || '(text not kept: sent by an older nattermatic)')
   if (!r.body) body.classList.add('none')
@@ -95,9 +94,12 @@ function renderAll(fresh) { renderThreads(); renderFeed(fresh) }
 
 function renderState(s) {
   here = s.host
+  // a part that couldn't be read says so, rather than looking empty
+  const failed = new Set(s.errors.length ? ['leases', 'machines', 'pending'].filter(k => !s[`${k}_ok`]) : [])
   $('here').textContent = s.host ? `${s.host} · nattermatic ${s.version}` : 'node not answering'
   const m = $('machines')
   m.replaceChildren()
+  if (failed.has('machines')) m.append(el('li', 'quiet bad', 'couldn\'t be read just now'))
   for (const x of s.machines) {
     const li = el('li', `machine ${x.online ? 'up' : 'down'}`)
     const top = el('div', 'mtop')
@@ -112,7 +114,8 @@ function renderState(s) {
   }
   const l = $('leases')
   l.replaceChildren()
-  if (!s.leases.length) l.append(el('li', 'quiet', 'none held'))
+  if (failed.has('leases')) l.append(el('li', 'quiet bad', 'couldn\'t be read just now'))
+  else if (!s.leases.length) l.append(el('li', 'quiet', 'none held'))
   for (const x of s.leases) {
     const li = el('li', 'lease')
     li.append(el('div', 'lres', x.resource), el('div', 'lwho', `${x.holder} · ${Math.max(1, Math.round(x.left_s / 60))} min left`))
@@ -121,12 +124,29 @@ function renderState(s) {
   }
   const p = $('pending')
   p.replaceChildren()
-  if (!s.pending.length) p.append(el('li', 'quiet', 'nothing'))
+  if (failed.has('pending')) p.append(el('li', 'quiet bad', 'couldn\'t be read just now'))
+  else if (!s.pending.length) p.append(el('li', 'quiet', 'nothing'))
   for (const x of s.pending) p.append(el('li', 'pend', x.error ? `${x.to}: ${x.error}` : x.to))
 }
 
+// The link's token (in its fragment, never sent to a server) is swapped once for a session key, kept
+// for this tab in sessionStorage, which is this origin's alone, port included (a cookie would also go
+// to every other server on 127.0.0.1)
+let key = null
+try { key = sessionStorage.getItem('natter-watch') } catch {}
+async function session() {
+  const t = /^#t=([\w-]+)$/.exec(location.hash)?.[1]
+  history.replaceState(null, '', location.pathname)
+  if (!t) { if (key) return; throw Object.assign(new Error('Open the link natter watch printed (it works once).'), { fatal: true }) }
+  const r = await fetch('/api/session', { method: 'POST', headers: { 'x-natter-link': t }, cache: 'no-store' })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) { if (key) return; throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { fatal: true }) }
+  key = j.key
+  try { sessionStorage.setItem('natter-watch', key) } catch {}
+}
+
 async function get(url) {
-  const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+  const r = await fetch(url, { headers: { authorization: `Bearer ${key}` }, cache: 'no-store' })
   if (r.status === 403) throw Object.assign(new Error('This page has expired: run natter watch again.'), { fatal: true })
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)
   return r.json()
@@ -164,5 +184,8 @@ async function loop(fn, every) {
   }
 }
 
-loop(pollLog, 1000)
-loop(async () => renderState(await get('/api/state')), 3000)
+// machines are asked who's online on each read of the state: not too often
+session().then(() => {
+  loop(pollLog, 1000)
+  loop(async () => renderState(await get('/api/state')), 10000)
+}, trouble)

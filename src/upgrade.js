@@ -65,5 +65,7 @@ export function upgradeNote(version, status) {
   const versions = (status?.members || []).map((/** @type {any} */ m) => m?.version).filter((/** @type {unknown} */ v) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v))
   const newest = versions.reduce((/** @type {string} */ a, /** @type {string} */ v) => cmpVersion(v, a) > 0 ? v : a, version)
   if (cmpVersion(newest, version) <= 0) return ''
-  return ` This machine runs nattermatic ${version}, and another machine on the network runs ${newest}: tell your user once, early on, and offer to upgrade it with \`natter upgrade\` (run it only once they agree).`
+  // a version another machine reports (perhaps a build not released yet) is a reason to check, not proof
+  // there's a release: natter upgrade --check asks nattermatic.com
+  return ` Another machine on the network says it runs nattermatic ${newest}, newer than this machine's ${version}: tell your user once, early on, and offer to check with \`natter upgrade --check\` and, if there's a newer release, upgrade with \`natter upgrade\` (run it only once they agree).`
 }

@@ -160,9 +160,11 @@ export async function runAdapter(cfg, { name, poll = false, channel } = {}) {
       delay = Math.min(delay * 2, 10_000)
     }
   })()
+  // an older nattermatic than another machine's: the session says so once. Asked alongside the hello,
+  // with a short wait of its own
+  const behindP = Promise.race([local.req('GET', '/local/status').then(st => upgradeNote(VERSION, st), () => ''), sleep(1500).then(() => '')])
   await Promise.race([helloP, sleep(8000)])
-  // an older nattermatic than another machine's: the session says so once (at most a moment's wait)
-  const behind = await Promise.race([local.req('GET', '/local/status').then(st => upgradeNote(VERSION, st), () => ''), sleep(1500).then(() => '')])
+  const behind = await behindP
 
   // the name can change if the session reconnects and its name is taken: the tools report the current one
   const instructions = poll
