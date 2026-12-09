@@ -148,7 +148,7 @@ Claude handles everyday use and invites; these are for terminals and scripts.
 
     natter to <name@host> <msg>       natter who        natter status
     natter doctor                     natter version
-    natter log [--with <text>] [--follow]
+    natter log [--with <text>] [--follow]   natter watch
     natter invite [--list|--revoke]   natter remove <host>
     natter compact [--yes]            natter uninstall
     natter lease [list|check|claim|release|break|run]
@@ -165,7 +165,9 @@ when a machine stops or starts answering).
 `natter log` shows the messages this machine's agents sent and were sent in the last week, and
 where each has got to (sent, waiting, failed; shown or read). `--follow` keeps it going as agents
 talk, and `--with reviewer@desk` shows one conversation. Each machine has only its own agents'
-messages.
+messages. `natter watch` shows the same live in your browser, laid out by
+conversation with the machines, their agents and leases beside it: handy on a big screen. It's
+served on 127.0.0.1 only, to the browser that opens the one-time link it prints.
 
 Tab completion, including the addresses of agents that are online after `natter to`: add
 `eval "$(natter completion zsh)"` to `~/.zshrc`, or `eval "$(natter completion bash)"` to

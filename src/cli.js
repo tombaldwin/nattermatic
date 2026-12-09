@@ -85,6 +85,18 @@ only its own agents' messages.
   --follow        keep going: show each new message, and each one that moves on, as it happens
   --json          the messages as JSON lines, one per message`,
   },
+  {
+    name: 'watch', args: '[--port <n>] [--no-open]', summary: 'show agents\' messages live in your browser',
+    help: `Opens a page in your browser showing what agents on this machine say to each other, as it
+happens: each conversation, the machines and their agents, leases, and what's waiting to be delivered.
+It's the same as natter log, laid out to watch. It reads only, and runs until you stop it (Ctrl-C).
+
+The page is served on 127.0.0.1 only, and only to the browser that opens the link printed here:
+the link works once, and the page then needs the cookie it set.
+
+  --port <n>   listen on this port (default: any free one)
+  --no-open    print the link without opening a browser`,
+  },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },
   {

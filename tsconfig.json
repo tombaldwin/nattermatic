@@ -11,5 +11,7 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["bin/**/*.js", "src/**/*.js"]
+  "include": ["bin/**/*.js", "src/**/*.js"],
+  // the page natter watch serves runs in a browser, not node
+  "exclude": ["src/watch/**"]
 }

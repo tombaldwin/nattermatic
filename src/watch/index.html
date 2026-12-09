@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nattermatic</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot" aria-hidden="true"></span> nattermatic</div>
+  <div class="here" id="here">connecting…</div>
+  <div class="live" id="live" aria-live="polite"></div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Conversations and machines">
+    <h2>Conversations</h2>
+    <ul id="threads" class="threads"></ul>
+    <h2>Machines</h2>
+    <ul id="machines" class="machines"></ul>
+    <h2>Leases</h2>
+    <ul id="leases" class="leases"></ul>
+    <h2>Waiting to be delivered</h2>
+    <ul id="pending" class="pending"></ul>
+  </nav>
+  <main class="main">
+    <div class="title" id="title">Everything</div>
+    <ol id="feed" class="feed" aria-live="polite"></ol>
+    <p id="empty" class="empty" hidden>No messages yet. When an agent on this machine sends or is sent one, it shows up here.</p>
+  </main>
+</div>
+<footer class="foot">Messages from the last 7 days, sent by or to agents on this machine. Read only.</footer>
+</body>
+</html>

@@ -13,8 +13,8 @@ const [first, ...rest] = process.argv.slice(2)
 const cmd = resolve(first)
 // Only these are flags; anything else (a message that happens to start with "--") is an argument,
 // and "--" ends the flags.
-const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'with', 'limit']
-const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check', 'follow']
+const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'with', 'limit', 'port']
+const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check', 'follow', 'no-open']
 /** @type {Record<string, any>} */
 const flags = {}
 /** @type {string[]} */
@@ -183,6 +183,22 @@ async function main() {
         match: flags.with || '', limit, follow: !!flags.follow,
         ...(flags.json ? { print: () => {}, onRow: json } : {}),
       })
+    }
+    case 'watch': {
+      if (pos.length) throw new Error('usage: natter watch [--port <n>] [--no-open]')
+      const port = flags.port === undefined ? 0 : Number(flags.port)
+      if (!Number.isInteger(port) || port < 0 || port > 65535) usage('--port takes a port number')
+      const local = await client()
+      const { startWatch } = await import('../src/watch.js')
+      const w = await startWatch(local, { port })
+      console.log(`Watching this machine's agents at:\n\n    ${w.url}\n\nThe link works once, in one browser. Ctrl-C to stop.`)
+      if (!flags['no-open']) {
+        const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? '' : 'xdg-open'
+        if (opener) { const { spawn } = await import('node:child_process'); spawn(opener, [w.url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref() }
+      }
+      await new Promise(res => { process.once('SIGINT', res); process.once('SIGTERM', res) })
+      await w.close()
+      return
     }
     case 'who': {
       const p = await (await client()).req('GET', '/local/peers')

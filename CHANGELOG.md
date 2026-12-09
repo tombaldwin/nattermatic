@@ -11,6 +11,12 @@
   (before, it was wiped once handed on); a copy held for another machine is still wiped. Text from
   other machines is printed with control characters made harmless, so a message can't rewrite the
   terminal.
+- **`natter watch` shows the same live in a browser.** One page with each conversation, the
+  machines and their agents, leases, and what's waiting to be delivered, updating as agents talk.
+  It's a small read-only server of its own on 127.0.0.1 (a browser can't prove the machine's key to
+  the node): the link it prints works once and swaps its token for a cookie, requests must name the
+  listener itself (so another site can't reach it by DNS rebinding), and message text is put on the
+  page only as text, under a policy that runs no script but its own.
 
 ## 0.4.9 — 2026-12-05
 

@@ -52,6 +52,30 @@ await run(async () => {
     assert.match(cli('c', 'log'), /No messages here yet/)
   })
 
+  await step('natter watch serves its page, and the log through it, to the link it prints only', async () => {
+    const w = spawn(EXE, [...PRE, 'watch', '--no-open'], { env: envFor('a'), stdio: ['ignore', 'pipe', 'pipe'] })
+    try {
+      let out = ''
+      w.stdout.on('data', d => { out += d })
+      await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\/\?t=\S+/.test(out), 8000, 'the link')
+      const link = new URL(/http:\/\/127\.0\.0\.1:\d+\/\?t=\S+/.exec(out)[0])
+      const base = `http://127.0.0.1:${link.port}`
+      assert.equal((await fetch(`${base}/`)).status, 403, 'not without the link')
+      const first = await fetch(link, { redirect: 'manual' })
+      assert.equal(first.status, 303)
+      const cookie = String(first.headers.get('set-cookie')).split(';')[0]
+      for (const p of ['/', '/app.js', '/app.css']) {
+        const r = await fetch(`${base}${p}`, { headers: { cookie } })
+        assert.equal(r.status, 200, `${p} (embedded in the app too)`)
+        assert.ok((await r.text()).length > 100)
+      }
+      const log = await (await fetch(`${base}/api/log?limit=50`, { headers: { cookie } })).json()
+      assert.ok(log.messages.some(m => m.body === 'hello bob' && m.to_addr === 'bob@b.test'))
+      const state = await (await fetch(`${base}/api/state`, { headers: { cookie } })).json()
+      assert.equal(state.host, 'a.test')
+    } finally { w.kill() }
+  })
+
   await step('peers lists remote sessions', async () => {
     const txt = await bob.call('peers')
     assert.match(txt, /You are bob@b\.test/)
