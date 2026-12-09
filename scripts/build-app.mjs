@@ -102,7 +102,7 @@ fs.writeFileSync(path.join(WORK, 'sea-config.json'), JSON.stringify({
   assets: {
     'install.sh': path.join(ROOT, 'install.sh'), 'nattermatic.tgz': path.join(WORK, 'nattermatic.tgz'),
     // natter watch's page (src/watch.js)
-    ...Object.fromEntries(['index.html', 'app.js', 'app.css', 'wordmark.svg', 'broken.svg'].map(f => [`src/watch/${f}`, path.join(ROOT, 'src', 'watch', f)])),
+    ...Object.fromEntries(['index.html', 'app.js', 'app.css', 'wordmark.svg', 'broken.svg', 'icon.svg'].map(f => [`src/watch/${f}`, path.join(ROOT, 'src', 'watch', f)])),
   },
 }))
 // the blob must be made by the same Node binary it goes into (x64 runs under Rosetta)

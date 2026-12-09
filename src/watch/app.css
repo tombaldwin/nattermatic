@@ -1,6 +1,6 @@
 /* natter watch, in nattermatic's colours: the site's print palette (paper, ink, tomato red, petrol,
-   mint, mustard), its night-sky poster across the top, and the two tin robots, who react when a
-   message comes in. No web fonts are loaded (the page works offline): Futura stands in for Jost on
+   mint, mustard), with its robot head and wordmark in a slim bar across the top; the robot's bulb
+   flashes when a message comes in. No web fonts are loaded (the page works offline): Futura stands in for Jost on
    a Mac, as the site's own stack allows. */
 :root {
   --nm-ink: #1F2A30; --nm-paper: #F4EAD2; --nm-card: #EBDFC1; --nm-red: #D2492F; --nm-red-dark: #A8361F;
@@ -22,32 +22,25 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(--sans); }
 
-/* ---- the poster ---- */
-.poster { position: relative; overflow: hidden; display: flex; align-items: center; gap: 24px; padding: 20px 32px 16px;
-  color: var(--nm-paper); border-bottom: 3px solid var(--nm-ink);
-  background:
-    radial-gradient(1px 1px at 12% 30%, #fff8 50%, transparent 51%), radial-gradient(1px 1px at 33% 72%, #fff6 50%, transparent 51%),
-    radial-gradient(1.5px 1.5px at 47% 18%, #E9B23Eaa 50%, transparent 51%), radial-gradient(1px 1px at 58% 60%, #fff7 50%, transparent 51%),
-    radial-gradient(1px 1px at 71% 24%, #fff5 50%, transparent 51%), radial-gradient(1.5px 1.5px at 22% 88%, #E9B23E88 50%, transparent 51%),
-    radial-gradient(1px 1px at 88% 82%, #fff6 50%, transparent 51%), radial-gradient(1px 1px at 6% 64%, #fff5 50%, transparent 51%),
-    radial-gradient(ellipse at 30% 120%, #1d4a57 0%, transparent 60%),
-    linear-gradient(180deg, var(--night-2), var(--night)); }
-.billing { flex: 1; min-width: 0; }
-.presents { margin: 0; font-weight: 600; font-size: 12.5px; letter-spacing: .28em; text-transform: uppercase; color: var(--nm-mustard); }
-#here { font-family: var(--mono); letter-spacing: .04em; text-transform: none; color: var(--nm-paper); }
-.mark { margin: 4px 0 2px -6px; line-height: 0; }
-.mark img { height: 104px; width: auto; max-width: 100%; }
-.tagline { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-weight: 600; font-size: 17px; color: var(--nm-mint); }
-.live { font-weight: 600; font-size: 12px; letter-spacing: .2em; text-transform: uppercase; color: #A7A397; }
+/* ---- the top bar: the robot head, the wordmark, this machine, and whether it's live ---- */
+.top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 18px; padding: 9px 22px;
+  color: var(--nm-paper); background: linear-gradient(180deg, var(--night-2), var(--night)); border-bottom: 3px solid var(--nm-ink); }
+.brand { margin: 0; display: flex; align-items: center; gap: 10px; line-height: 0; }
+.icon { width: 36px; height: 36px; flex: none; }
+.mark { height: 42px; width: auto; margin: -4px 0; }
+.here { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; color: #CFC8B4; }
+.live { margin-left: auto; flex: none; font-weight: 600; font-size: 12px; letter-spacing: .2em; text-transform: uppercase; color: #A7A397; }
 .live.ok { color: var(--nm-mustard); }
 .live.ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--nm-red); margin-right: 8px; vertical-align: 1px; box-shadow: 0 0 8px var(--nm-red); animation: pulse 2s infinite; }
-.live.bad { color: #F08A6E; letter-spacing: .02em; text-transform: none; font-size: 14px; }
+.live.bad { color: #F08A6E; letter-spacing: .02em; text-transform: none; font-size: 13.5px; flex: 0 1 auto; }
 @keyframes pulse { 50% { opacity: .35; } }
-.bots { flex: none; width: 330px; margin: -14px 0 -22px 0; }
-.nm-robots { display: block; width: 100%; height: auto; overflow: visible; }
+/* a message comes in: the robot's bulb flashes */
+.bulb { transform-box: fill-box; transform-origin: center; }
+.ping .bulb { animation: bulb .3s ease-in-out 4; }
+@keyframes bulb { 50% { fill: #FFF3C4; transform: scale(1.35); } }
 
 /* ---- the layout ---- */
-.layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: calc(100vh - 200px); }
+.layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: calc(100vh - 100px); }
 .side { border-right: 2px solid var(--line); padding: 6px 18px 28px; background: var(--side); }
 .side h2 { font-size: 12px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--nm-petrol); margin: 22px 0 8px; }
 @media (prefers-color-scheme: dark) { .side h2 { color: var(--nm-mustard); } }
@@ -99,55 +92,15 @@ body.over .side { display: none; }
 .broken p { font-size: 18px; font-weight: 600; margin: 8px 0 0; }
 .foot { padding: 12px 28px; color: var(--muted); font-size: 12.5px; letter-spacing: .04em; border-top: 2px solid var(--line); background: var(--side); }
 
-/* ---- the robots' motion (from the site) ----
-   Slow and occasional: every nine seconds the red robot's bulb lights and its waves go out, and half
-   a cycle later the mint one answers; the letter between them drifts. When a message comes in, the
-   page sets the robots going: the letter hops and opens, and the robot on the sending side flashes
-   its antenna (red for a message sent from here, mint for one that arrived). All of it stops under
-   reduced motion. */
-.nm-wave, .nm-glow { animation: 9s ease-out infinite both; }
-.nm-wave { animation-name: nm-wave; }
-.nm-glow { animation-name: nm-glow; }
-.nm-wave-a-1 { animation-delay: .3s; } .nm-wave-a-2 { animation-delay: .6s; } .nm-wave-a-3 { animation-delay: .9s; }
-.nm-glow-2 { animation-delay: 4.5s; }
-.nm-wave-b-1 { animation-delay: 4.8s; } .nm-wave-b-2 { animation-delay: 5.1s; } .nm-wave-b-3 { animation-delay: 5.4s; }
-@keyframes nm-wave { 0% { opacity: 0; } 5% { opacity: 1; } 24% { opacity: 0; } 100% { opacity: 0; } }
-@keyframes nm-glow { 0% { opacity: 0; } 3% { opacity: .7; } 14% { opacity: 0; } 100% { opacity: 0; } }
-.nm-letter { animation: nm-drift 6s ease-in-out infinite alternate; }
-@keyframes nm-drift { from { transform: translateY(-3px); } to { transform: translateY(3px); } }
-.nm-needle { transform-box: view-box; transform-origin: 170px 246px; animation: nm-needle 11s ease-in-out infinite alternate; }
-@keyframes nm-needle { from { transform: rotate(-14deg); } to { transform: rotate(16deg); } }
-.nm-go-antenna .nm-glow { animation: nm-flash .3s ease-in-out 4; }
-@keyframes nm-flash { 0%, 100% { opacity: 0; } 50% { opacity: .8; } }
-.nm-go-antenna .nm-burst { animation: nm-burst .7s ease-out 2; }
-.nm-go-antenna .nm-burst-2 { animation-delay: .12s; } .nm-go-antenna .nm-burst-3 { animation-delay: .24s; }
-@keyframes nm-burst { 0% { opacity: 0; } 20% { opacity: 1; } 100% { opacity: 0; } }
-.nm-arm-wave { transform-box: view-box; }
-.nm-bot-a .nm-arm-wave { transform-origin: 232px 222px; }
-.nm-bot-b .nm-arm-wave { transform-origin: 410px 228px; }
-.nm-go-antenna .nm-arm-wave { animation: nm-arm-wave .4s ease-in-out 4 alternate; }
-.nm-bot-b.nm-go-antenna .nm-arm-wave { animation-name: nm-arm-wave-b; }
-@keyframes nm-arm-wave { from { transform: rotate(0); } to { transform: rotate(-22deg); } }
-@keyframes nm-arm-wave-b { from { transform: rotate(0); } to { transform: rotate(22deg); } }
-.nm-go-letter .nm-envelope { transform-box: fill-box; transform-origin: center; animation: nm-toss 1.8s ease-in-out; }
-@keyframes nm-toss { 0%, 100% { transform: translateY(0) rotate(0); } 15% { transform: translateY(-12px) rotate(-6deg); } 30% { transform: translateY(-4px) rotate(4deg); } 45%, 85% { transform: translateY(0) rotate(0); } }
-.nm-go-letter .nm-flap { animation: nm-flap-shut 1.8s steps(1, end); }
-.nm-go-letter .nm-flap-open { animation: nm-flap-open 1.8s steps(1, end); }
-@keyframes nm-flap-shut { 0%, 88%, 100% { opacity: 1; } 30% { opacity: 0; } }
-@keyframes nm-flap-open { 0%, 88%, 100% { opacity: 0; } 30% { opacity: 1; } }
-.nm-go-letter .nm-card { animation: nm-card 1.8s ease-in-out; }
-@keyframes nm-card { 0%, 32%, 86%, 100% { transform: translateY(0); } 48%, 74% { transform: translateY(-24px); } }
-
 @media (max-width: 860px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .side { border-right: 0; border-bottom: 2px solid var(--line); }
   .main { padding: 16px; }
-  .poster { padding: 14px 16px 12px; }
-  .bots { width: 170px; }
-  .mark img { height: 60px; }
+  .top { padding: 8px 14px; gap: 12px; }
+  .mark { height: 26px; }
+  .icon { width: 28px; height: 28px; }
 }
-@media (max-width: 520px) { .bots { display: none; } }
+@media (max-width: 520px) { .here { display: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .msg.new, .live.ok::before, .nm-wave, .nm-glow, .nm-letter, .nm-needle, .nm-arm-wave, .nm-burst, .nm-envelope, .nm-flap, .nm-flap-open, .nm-card { animation: none !important; }
-  .nm-glow { opacity: 0; }
+  .msg.new, .live.ok::before, .bulb { animation: none !important; }
 }

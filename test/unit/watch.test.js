@@ -49,7 +49,7 @@ test('the link works once: its token buys one session key; reads need the key; n
     assert.equal(page.status, 200)
     assert.match(page.headers['content-security-policy'], /script-src 'self'/)
     assert.equal((await get(w.port, '/app.js')).status, 200)
-    for (const f of ['/app.css', '/wordmark.svg', '/broken.svg']) assert.equal((await get(w.port, f)).status, 200, f)
+    for (const f of ['/app.css', '/wordmark.svg', '/broken.svg', '/icon.svg']) assert.equal((await get(w.port, f)).status, 200, f)
     assert.match((await get(w.port, '/wordmark.svg')).headers['content-type'], /image\/svg\+xml/)
     assert.equal((await get(w.port, '/api/log')).status, 403, 'no key')
     assert.equal((await get(w.port, '/api/session', { 'x-natter-link': 'wrong' }, 'POST')).status, 403)

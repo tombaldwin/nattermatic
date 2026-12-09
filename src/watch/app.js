@@ -170,19 +170,16 @@ function trouble(e) {
   document.body.classList.add('over')
 }
 
-// The robots react to a message coming in: the letter between them hops and opens, and the robot on
-// the sending side flashes its antenna and waves (red: sent from here; mint: arrived)
-let cheering = 0
-function cheer(rows) {
-  const svg = $('robots')
-  if (!svg || !rows.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const bot = svg.querySelector(rows[rows.length - 1].role === 'outbox' ? '.nm-bot-a' : '.nm-bot-b')
-  for (const x of [svg, ...svg.querySelectorAll('.nm-bot')]) x.classList.remove('nm-go-letter', 'nm-go-antenna')
-  void svg.getBoundingClientRect()          // so the same animation starts again
-  svg.classList.add('nm-go-letter')
-  bot?.classList.add('nm-go-antenna')
-  clearTimeout(cheering)
-  cheering = setTimeout(() => { svg.classList.remove('nm-go-letter'); bot?.classList.remove('nm-go-antenna') }, 2000)
+// a message coming in: the robot's bulb in the top bar flashes
+let pinging = 0
+function ping() {
+  const icon = document.querySelector('.icon')
+  if (!icon) return
+  icon.classList.remove('ping')
+  void icon.getBoundingClientRect()          // so it starts again
+  icon.classList.add('ping')
+  clearTimeout(pinging)
+  pinging = setTimeout(() => icon.classList.remove('ping'), 1500)
 }
 
 async function pollLog() {
@@ -205,7 +202,7 @@ async function pollLog() {
   }
   if (first) loadedAt = Date.now()
   if (moved) renderAll(fresh)
-  if (fresh.size) cheer([...fresh].map(id => messages.get(id)).sort((a, b) => a.sent_at - b.sent_at))
+  if (fresh.size) ping()
   $('live').textContent = 'live'
   $('live').className = 'live ok'
 }
