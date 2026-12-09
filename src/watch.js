@@ -26,6 +26,8 @@ const FILES = /** @type {const} */ ({
   '/': ['src/watch/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['src/watch/app.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['src/watch/app.css', 'text/css; charset=utf-8'],
+  '/wordmark.svg': ['src/watch/wordmark.svg', 'image/svg+xml'],
+  '/broken.svg': ['src/watch/broken.svg', 'image/svg+xml'],
 })
 const HEADERS = {
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

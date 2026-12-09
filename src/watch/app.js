@@ -161,7 +161,28 @@ let stopped = false
 function trouble(e) {
   $('live').textContent = e.message
   $('live').className = 'live bad'
-  if (e.fatal) stopped = true
+  if (!e.fatal) return
+  stopped = true
+  // the page can't go on (the link was used, or this run of natter watch is over): the broken robot
+  $('broken-text').textContent = e.message
+  $('broken').hidden = false
+  for (const id of ['feed', 'empty', 'title']) $(id).hidden = true
+  document.body.classList.add('over')
+}
+
+// The robots react to a message coming in: the letter between them hops and opens, and the robot on
+// the sending side flashes its antenna and waves (red: sent from here; mint: arrived)
+let cheering = 0
+function cheer(rows) {
+  const svg = $('robots')
+  if (!svg || !rows.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const bot = svg.querySelector(rows[rows.length - 1].role === 'outbox' ? '.nm-bot-a' : '.nm-bot-b')
+  for (const x of [svg, ...svg.querySelectorAll('.nm-bot')]) x.classList.remove('nm-go-letter', 'nm-go-antenna')
+  void svg.getBoundingClientRect()          // so the same animation starts again
+  svg.classList.add('nm-go-letter')
+  bot?.classList.add('nm-go-antenna')
+  clearTimeout(cheering)
+  cheering = setTimeout(() => { svg.classList.remove('nm-go-letter'); bot?.classList.remove('nm-go-antenna') }, 2000)
 }
 
 async function pollLog() {
@@ -184,6 +205,7 @@ async function pollLog() {
   }
   if (first) loadedAt = Date.now()
   if (moved) renderAll(fresh)
+  if (fresh.size) cheer([...fresh].map(id => messages.get(id)).sort((a, b) => a.sent_at - b.sent_at))
   $('live').textContent = 'live'
   $('live').className = 'live ok'
 }
