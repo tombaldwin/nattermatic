@@ -60,7 +60,7 @@ await run(async () => {
       await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\/#t=\S+/.test(out), 8000, 'the link')
       const link = new URL(/http:\/\/127\.0\.0\.1:\d+\/#t=\S+/.exec(out)[0])
       const base = `http://127.0.0.1:${link.port}`
-      for (const p of ['/', '/app.js', '/app.css', '/wordmark.svg', '/broken.svg', '/icon.svg']) {
+      for (const p of ['/', '/app.js', '/app.css', '/wordmark.svg', '/broken.svg', '/icon.png']) {
         const r = await fetch(`${base}${p}`)
         assert.equal(r.status, 200, `${p} (embedded in the app too)`)
         assert.ok((await r.text()).length > 100)

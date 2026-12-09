@@ -170,7 +170,7 @@ function trouble(e) {
   document.body.classList.add('over')
 }
 
-// a message coming in: the robot's bulb in the top bar flashes
+// a message coming in: the robot in the top bar gives a little wobble
 let pinging = 0
 function ping() {
   const icon = document.querySelector('.icon')

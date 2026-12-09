@@ -1,6 +1,6 @@
 /* natter watch, in nattermatic's colours: the site's print palette (paper, ink, tomato red, petrol,
-   mint, mustard), with its robot head and wordmark in a slim bar across the top; the robot's bulb
-   flashes when a message comes in. No web fonts are loaded (the page works offline): Futura stands in for Jost on
+   mint, mustard), with the app's robot icon and the wordmark in a slim bar across the top; the robot
+   wobbles when a message comes in. No web fonts are loaded (the page works offline): Futura stands in for Jost on
    a Mac, as the site's own stack allows. */
 :root {
   --nm-ink: #1F2A30; --nm-paper: #F4EAD2; --nm-card: #EBDFC1; --nm-red: #D2492F; --nm-red-dark: #A8361F;
@@ -26,7 +26,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(
 .top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 18px; padding: 9px 22px;
   color: var(--nm-paper); background: linear-gradient(180deg, var(--night-2), var(--night)); border-bottom: 3px solid var(--nm-ink); }
 .brand { margin: 0; display: flex; align-items: center; gap: 10px; line-height: 0; }
-.icon { width: 36px; height: 36px; flex: none; }
+.icon { width: 40px; height: 40px; flex: none; margin: -2px 0; }
 .mark { height: 42px; width: auto; margin: -4px 0; }
 .here { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; color: #CFC8B4; }
 .live { margin-left: auto; flex: none; font-weight: 600; font-size: 12px; letter-spacing: .2em; text-transform: uppercase; color: #A7A397; }
@@ -34,10 +34,10 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(
 .live.ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--nm-red); margin-right: 8px; vertical-align: 1px; box-shadow: 0 0 8px var(--nm-red); animation: pulse 2s infinite; }
 .live.bad { color: #F08A6E; letter-spacing: .02em; text-transform: none; font-size: 13.5px; flex: 0 1 auto; }
 @keyframes pulse { 50% { opacity: .35; } }
-/* a message comes in: the robot's bulb flashes */
-.bulb { transform-box: fill-box; transform-origin: center; }
-.ping .bulb { animation: bulb .3s ease-in-out 4; }
-@keyframes bulb { 50% { fill: #FFF3C4; transform: scale(1.35); } }
+/* a message comes in: the robot gives a little wobble */
+.icon { transform-origin: 50% 80%; }
+.ping { animation: wobble .6s ease-in-out; }
+@keyframes wobble { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-12deg) scale(1.08); } 45% { transform: rotate(9deg) scale(1.08); } 70% { transform: rotate(-4deg); } }
 
 /* ---- the layout ---- */
 .layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: calc(100vh - 100px); }
@@ -102,5 +102,5 @@ body.over .side { display: none; }
 }
 @media (max-width: 520px) { .here { display: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .msg.new, .live.ok::before, .bulb { animation: none !important; }
+  .msg.new, .live.ok::before, .ping { animation: none !important; }
 }
