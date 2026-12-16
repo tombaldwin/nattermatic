@@ -20,6 +20,19 @@ the same membership from the same records.
   at the address, they get nothing but that first, anonymous step, which has a time limit however
   slowly they answer. (That step does show the client is nattermatic.) Both signatures cover that one TLS session, so they can't be replayed, or
   relayed by someone sitting in the middle.
+- **Sealed messages.** A message for another machine is sealed for that machine alone, so the
+  members that hold copies of it while it's offline can't read it, and nor can anything else it
+  passes through. The sender seals it to the recipient machine's key from the member list (P-256
+  ECDH with a key made for that one message, HKDF-SHA256, AES-256-GCM) and signs the sealed message.
+  The envelope's addresses, id and times are bound into the sealing, and so are both machines' keys,
+  so a sealed message opens only as the message it was sealed as, from the machine that sealed it: a
+  member can't pass another's sealed text off as its own, or move it into another envelope. The text
+  is padded to a multiple of 256 bytes, so its length says little. A message is sealed only for a
+  machine whose own hello (signed for by its key) says it can open one (0.6.0 and later). Until a
+  machine has said which version it runs, mail for it waits on the sender, and no copy goes to
+  another machine. A machine that says it runs an older version is sent messages as they are: a
+  sending agent's own send says so, and the node log notes it (a message sent while that wasn't known
+  yet, and the node's own lease notices, aren't reported to an agent). The text is kept, readable, on the two machines at the ends.
 - **Addresses are only hints.** LAN beacons, gossiped addresses, configured names and the source
   IPs of requests can all be wrong or stale (DHCP reuse, a laptop on another network, spoofed
   name resolution). An address is used for a machine only once the machine there proves it holds
@@ -52,8 +65,7 @@ the same membership from the same records.
 - **Messages.** Each message is signed by the machine that sent it. A node accepts a message only
   if the signer is a current member and is the machine named in the sender address, so holders
   relaying copies can't alter messages and a member can't send as another machine. A sender address
-  must be exactly `name@host` as a node writes it, so nothing can be hidden in it. Messages are
-  encrypted between machines but not end to end: see *Known limitations*. A node checks signatures
+  must be exactly `name@host` as a node writes it, so nothing can be hidden in it. A node checks signatures
   up to an allowance per member (4,000 in a burst, then 4,000 a minute) and answers the rest "no room
   for now", which the sender tries again later, as it does for a full store: a member can't keep a node
   checking signatures, and honest backlogs only wait. A check is charged to the member whose signature
@@ -196,9 +208,25 @@ the same membership from the same records.
   it, and then it catches up.
 - **Only the founding machine can make a snapshot.** If it's lost, the way out of a full member list
   is a new network.
-- **Messages aren't end-to-end encrypted.** While the recipient's machine is off, copies wait on
-  other members, which can read them until they're handed over. They can't alter them. Don't send
-  anything through nattermatic that you wouldn't want your other machines to hold.
+- **What a holder still sees.** A member holding a sealed copy sees who it's from and to, when it
+  was sent, and its size to within 256 bytes. Not its text.
+- **Sealing doesn't make past messages safe from a later theft.** A member that keeps the sealed
+  copies it held, and later gets the recipient machine's key (`node.key`), can open them. Store and
+  forward rules out the usual fix (a key agreed afresh with the recipient for each message, then
+  thrown away), since the recipient is offline when the message is sealed. Between machines, TLS 1.3
+  covers what's on the wire.
+- **Machines on an older version get messages as they are.** A machine on 0.5.0 or earlier can't open
+  a sealed message, so it's sent messages unsealed, and members holding copies for it can read them.
+  A sending agent is told when it sends directly. A machine upgraded while others were offline is
+  sent unsealed messages until it's heard from, by a machine that heard from it before; a machine
+  that has itself just been upgraded waits to hear from each other one before sealing for it, or not.
+  Upgrade every machine.
+- **A machine taken back to 0.5.0 can't open what was sealed for it meanwhile.** Messages sealed
+  while it ran 0.6.0, or sent before the others heard its next hello, reach it as sealed text its
+  agents can't read. Once others hear from it, they send to it unsealed. Send those again. A message
+  it was still keeping, unsent, for a machine it hadn't heard from yet isn't sent at all.
+- **A machine that rejoins with a new key can't open what was sealed for its old one.** Those
+  messages fail at the sender, which says why, and can be sent again.
 - **The founding machine can't be removed.** Nothing joined before it. If it's lost or
   compromised, start a new network. Likewise, a machine can only be removed from machines that
   joined before it.

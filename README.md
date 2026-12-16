@@ -216,6 +216,9 @@ members. Any member can invite machines, and a machine can remove the ones that 
   inside the connection. A laptop at a café that tries a home address now held by a stranger
   doesn't say who it is or send anything before the check fails. And anyone who connects to a
   machine sees only a throwaway key, so a laptop can't be recognised as it moves between networks.
+- **Sealed for the machine it's for.** While a machine is off, other machines hold copies of its
+  mail. Each message is sealed for its recipient machine alone (one on 0.6.0 or later), so they
+  can't read it.
 - **Joining.** An invite is a one-time token plus a key the inviting machine presents while the
   invite is open. Someone watching the
   network learns nothing from a join, and can't swap the installer. A used or expired invite is

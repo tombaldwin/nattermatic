@@ -118,6 +118,14 @@ await run(async () => {
     assert.match(cli('a', 'peers'), /b\.test: offline — 127\.0\.0\.1:\d+: .*ECONNREFUSED/, 'peers says why a machine is offline')
     assert.match(out, /offering copies to other online machines/)
     await waitFor(() => JSON.parse(cli('a', 'status')).pending.some(p => p.replicated), 10000, 'copy handed to c')
+    // c holds it sealed for b: nothing c has stored has the text in it
+    const cdb = openStore(path.join(ROOT, 'c', 'nattermatic.db'))
+    try {
+      const held = /** @type {any[]} */ (cdb.prepare(`SELECT * FROM messages WHERE role='held' AND to_addr='bob@b.test'`).all())
+      assert.equal(held.length, 1, 'c holds a copy')
+      assert.ok(held[0].body.startsWith('\u0001seal1:'), 'sealed for b')
+      assert.ok(!JSON.stringify(cdb.prepare(`SELECT * FROM messages`).all()).includes('held for you'), 'c can\'t read it')
+    } finally { cdb.close() }
     await stopNode('a')                     // the sender goes away too: only c has it now
     await startNode('b')                    // b says hello to c -> c delivers
     bob = await adapter('b', 'bob')
@@ -345,8 +353,8 @@ await run(async () => {
   await step('a large backlog for an offline machine is delivered in size-limited batches', async () => {
     await bob.close()
     await stopNode('b')
-    const big = 'x'.repeat(60_000)
-    const N = 40                              // ~2.4 MB: more than one request may carry
+    const big = 'x'.repeat(45_000)            // within the 48,000 a message may say; sealed, about 60 KB
+    const N = 50                              // ~3 MB sealed: more than one request may carry
     for (let i = 0; i < N; i++) cli('a', 'send', 'bob@b.test', `${i} ${big}`)
     await startNode('b')
     bob = await adapter('b', 'bob')

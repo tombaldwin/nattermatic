@@ -436,6 +436,8 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         const unknown = []
         /** @type {string[]} */
         const noRoom = []
+        /** @type {string[]} sealed for a key this machine had before it rejoined: it can't open them */
+        const rekeyed = []
         /** @type {Set<string>} */
         const toPump = new Set()    // offer each local recipient its new messages once, not per envelope
         const mine = new Set(Array.isArray(d.mine) ? d.mine.slice(0, 2000) : [])
@@ -446,6 +448,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
               const st = accept(e, toPump, mine.has(e?.id) ? peer.host : undefined, peer.fp)
               if (st === 'unknown-sender') unknown.push(e.id)
               else if (st === 'full') noRoom.push(e.id)
+              else if (st === 'rekeyed') rekeyed.push(e.id)
               else if (st) results[e.id] = st
             }
           })
@@ -456,11 +459,11 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
           throw httpErr(503, 'temporarily unable to store messages; retry later')
         }
         for (const n of toPump) pump(n)
-        return reply(res, 200, { results, unknown, full: noRoom })
+        return reply(res, 200, { results, unknown, full: noRoom, rekeyed })
       }
       case 'POST /v1/hello': {
         if (peer.fp !== me.fp) peers.greeted(peer.host, d)
-        return reply(res, 200, { host: cfg.host, peers: shareablePeers(), records: roster.records, version: VERSION })
+        return reply(res, 200, { host: cfg.host, peers: shareablePeers(), records: roster.records, version: VERSION, seal: 1 })
       }
       case 'GET /v1/sessions':
         return reply(res, 200, { host: cfg.host, sessions: [...sessions.keys()], sids: [...sessions.values()].map(s => sessionId(s.token)).filter(Boolean) })
@@ -512,7 +515,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       case 'GET /local/history': {
         const limit = Math.max(1, Math.min(Math.floor(Number(u.searchParams.get('limit'))) || 20, 200))
         const rows = q.history.all(sanitizeName(u.searchParams.get('name')), limit)
-        return reply(res, 200, { messages: rows.map(r => ({ id: r.id, from: r.from_addr, body: r.body, sent_at: r.sent_at, state: r.state })) })
+        return reply(res, 200, { messages: rows.map(r => ({ id: r.id, from: r.from_addr, body: r.text ?? r.body, sent_at: r.sent_at, state: r.state })) })
       }
       case 'GET /local/log': {                 // natter log: what this machine's agents sent and were sent
         const num = (/** @type {string} */ k) => Math.max(0, Math.floor(Number(u.searchParams.get(k))) || 0)

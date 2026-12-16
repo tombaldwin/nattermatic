@@ -48,16 +48,16 @@ function node(host, aliases = []) {
     tell: (to, body) => { messages.localSend({ from: 'leases', to, body, queued: true }, true).catch(() => {}) },
   })
   const messages = createMessages(/** @type {any} */ ({
-    cfg, q, roster, me, now, log: () => {}, tx: (/** @type {() => void} */ f) => f(), msgRow, isSelf, member, peerRow: () => undefined, allPeers: () => [],
+    cfg, q, roster, me, now, log: () => {}, tx: (/** @type {() => void} */ f) => f(), msgRow, isSelf, member, peerRow: (/** @type {string} */ h) => member(h) ? { host: h, version: '0.6.0', seal: 1 } : undefined, allPeers: () => [],
     selfAliases, adoptSelfAlias: () => false, hub: { pump: (/** @type {string} */ n) => pumped.push(n), awake: () => false, status: () => '' },
     call: async () => { throw new Error('offline') }, hello: async () => {}, resolveName: async () => null,
     notMember: peers.notMember, nameOf: peers.nameOf, contested: peers.contested, knownPeers: peers.knownPeers,
     leaseNotice: (/** @type {string} */ h, /** @type {string} */ name, /** @type {string} */ body) => leases.inbound(h, name, body),
   }))
-  /** What's waiting to go to other machines, as envelopes. */
-  const outbox = () => /** @type {any[]} */ (db.prepare(`SELECT * FROM messages WHERE role='outbox' AND state='pending' ORDER BY rowid`).all()).map(messages.envOf)
+  /** What's waiting to go to other machines, as envelopes: signed (and sealed) as they're first handed over. */
+  const outbox = () => /** @type {any[]} */ (db.prepare(`SELECT * FROM messages WHERE role='outbox' AND state='pending' ORDER BY rowid`).all()).map(r => messages.envOf(/** @type {any} */ (messages.signed(r, r.to_host))))
   /** Everything stored for a session here: who each message is from, its text, its role and state. */
-  const inbox = (/** @type {string} */ name) => /** @type {any[]} */ (db.prepare(`SELECT from_addr, body, role, state FROM messages WHERE role IN ('inbox', 'notice') AND to_name=? ORDER BY rowid`).all(name))
+  const inbox = (/** @type {string} */ name) => /** @type {any[]} */ (db.prepare(`SELECT from_addr, COALESCE(text, body) AS body, role, state FROM messages WHERE role IN ('inbox', 'notice') AND to_name=? ORDER BY rowid`).all(name))
   /** What a session sees as its history (GET /local/history). */
   const history = (/** @type {string} */ name) => /** @type {any[]} */ (q.history.all(name, 50)).map(r => r.from_addr)
   return { me, db, q, messages, leases, outbox, inbox, history, pumped }
@@ -80,6 +80,7 @@ test('a notice travels as a message from leases@ the machine that keeps the leas
   b.leases.breakLease({ resource: 'db', by: 'cli@b.test' })
   await new Promise(r => setImmediate(r))
   const sent = b.outbox()
+  assert.ok(sent.every(e => e.body.startsWith('\u0001seal1:')), 'sealed for a, as any message for a machine that opens sealed ones')
   assert.deepEqual(sent.map(e => [e.from, e.to]), [['leases@b.test', 'web@a.test'], ['leases@b.test', 'api@a.test']], 'two ordinary messages, queued for a')
   // delivered to a as any message is: each signature checked against b's allowance, each written once
   assert.equal(a.messages.accept(sent[0], undefined, undefined, b.me.fp), 'queued')

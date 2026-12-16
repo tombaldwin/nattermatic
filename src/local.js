@@ -16,7 +16,7 @@ import { selfCmd } from './claude.js'
 
 const STARTING_WAIT_MS = 15_000   // how long a node may say it's starting before it's taken for absent
 const HELD_WAIT_MS = 10_000      // a node too busy to answer: how long a client waits before saying so
-const MAX_LOCAL_REPLY = 64 << 20   // the most an inbox read can come to: 100 messages of 64 KB, escaped
+const MAX_LOCAL_REPLY = 64 << 20   // the most an inbox read can come to: 100 messages of 48 kB, escaped
 
 /**
  * The running node speaks a newer protocol than this process: this process (a session's adapter

@@ -60,6 +60,8 @@ export interface MessageRow {
   replicated: number
   last_error: string | null
   updated_at: number
+  /** The text, where body isn't it (sealed for another machine, or opened here); null: body is. */
+  text?: string | null
 }
 
 /** A row of the peers table. */
@@ -74,6 +76,8 @@ export interface PeerRow {
   verified: number
   /** The nattermatic version this machine said it runs, from its own hello (0.3.0 and later). */
   version: string | null
+  /** 1 if its own hello says it opens sealed messages (0.6.0 and later), 0 if it says otherwise. */
+  seal: number | null
 }
 
 /** A machine's key pair (PEM) and fingerprint (sha256 of the public key, base64). */
@@ -117,7 +121,7 @@ export interface Member {
 }
 
 /** What accept() did with an incoming envelope; null means rejected as invalid. */
-export type AcceptResult = 'live' | 'queued' | 'held' | 'expired' | 'full' | 'unknown-sender' | null
+export type AcceptResult = 'live' | 'queued' | 'held' | 'expired' | 'full' | 'unknown-sender' | 'rekeyed' | null
 
 /** Health reply from a node's /health endpoint. */
 export interface Health { ok: boolean; host: string; net: string; fp: string; version: string; proto?: number; pid: number }

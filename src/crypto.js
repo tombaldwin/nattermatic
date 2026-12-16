@@ -134,3 +134,90 @@ const authPayload = (role, ekm) => JSON.stringify(['agentlink-auth-1', role, ekm
 export const proveAuth = (key, role, ekm) => sign(key, authPayload(role, ekm))
 /** @param {crypto.KeyLike} pub @param {'server' | 'client'} role @param {Buffer} ekm @param {unknown} sig */
 export const checkAuth = (pub, role, ekm, sig) => verify(pub, authPayload(role, ekm), sig)
+
+// ---- sealed messages (see docs/design/sealed-messages.md) ----
+// A message for another machine is sealed to that machine's identity key, so the members that hold
+// copies of it while it's offline (and anything relaying it) can't read it: P-256 ECDH with a one-off
+// key, HKDF-SHA256, AES-256-GCM. The envelope's other fields are the associated data, and the
+// sender's and recipient's keys are in the key derivation, so a sealed body opens only in the envelope
+// it was sealed in, from the machine that sealed it. The sender signs the sealed body as any other.
+// The text is padded to a multiple of 256 bytes, so its length says little (a lease notice, say).
+
+/** What a sealed body starts with: a session's own text never does (a send replaces a leading U+0001). */
+export const SEAL_PREFIX = '\u0001seal1:'
+const SEAL_LABEL = 'nattermatic-seal-1'
+const KEY_ID = 8, POINT = 65, IV = 12, TAG = 16, PAD = 256
+/** The most text that seals within MAX_MSG (64 KB) of envelope body: 48,894 bytes; the limit is a round 48 kB. */
+export const MAX_SEALED_TEXT = 48_000
+
+/** @param {string} fp */
+const keyId = fp => crypto.createHash('sha256').update(fp).digest().subarray(0, KEY_ID)
+/** @param {{ id: string, from: string, to: string, sent_at: number, expires_at: number }} m */
+const sealAad = m => Buffer.from(JSON.stringify([SEAL_LABEL, m.id, m.from, m.to, m.sent_at, m.expires_at]))
+/** @param {Buffer} secret @param {Buffer} onePub @param {string} fromFp @param {string} toFp */
+const sealKey = (secret, onePub, fromFp, toFp) => Buffer.from(crypto.hkdfSync('sha256', secret, onePub, JSON.stringify([SEAL_LABEL, fromFp, toFp]), 32))
+
+/** @param {string} body */
+export const isSealed = body => body.startsWith(SEAL_PREFIX)
+
+/**
+ * Seal `text` for the machine with public key `toPub` (fingerprint `toFp`), from this machine (`fromFp`),
+ * in the envelope `m` (its fields other than body and sig).
+ * @param {{ id: string, from: string, to: string, sent_at: number, expires_at: number }} m
+ * @param {string} text @param {string} fromFp @param {crypto.KeyObject} toPub @param {string} toFp
+ */
+export function seal(m, text, fromFp, toPub, toFp) {
+  const plain = Buffer.from(text, 'utf8')
+  if (plain.length > MAX_SEALED_TEXT) throw new Error(`too long to seal (${plain.length} bytes; at most ${MAX_SEALED_TEXT})`)
+  const padded = Buffer.alloc(Math.ceil((plain.length + 2) / PAD) * PAD)
+  padded.writeUInt16BE(plain.length, 0)
+  plain.copy(padded, 2)
+  const one = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const onePub = rawPoint(one.publicKey)
+  const secret = crypto.diffieHellman({ privateKey: one.privateKey, publicKey: toPub })
+  const iv = crypto.randomBytes(IV)
+  const c = crypto.createCipheriv('aes-256-gcm', sealKey(secret, onePub, fromFp, toFp), iv)
+  c.setAAD(sealAad(m))
+  const ct = Buffer.concat([c.update(padded), c.final()])
+  return SEAL_PREFIX + Buffer.concat([keyId(toFp), onePub, iv, ct, c.getAuthTag()]).toString('base64url')
+}
+
+/** A P-256 public key as an uncompressed point (0x04 || x || y). @param {crypto.KeyObject} pub */
+function rawPoint(pub) {
+  const j = /** @type {{ x: string, y: string }} */ (pub.export({ format: 'jwk' }))
+  return Buffer.concat([Buffer.from([4]), Buffer.from(j.x, 'base64url'), Buffer.from(j.y, 'base64url')])
+}
+
+/**
+ * Open a sealed body addressed to this machine. Never throws: the text, or why it won't open
+ * ('rekeyed': sealed for another key of this machine's, from before it rejoined; 'bad': anything else).
+ * @param {{ id: string, from: string, to: string, sent_at: number, expires_at: number }} m
+ * @param {string} body @param {string} fromFp the key that signed the envelope
+ * @param {string} myKey PEM private key @param {string} myFp
+ * @returns {{ text: string } | { error: 'rekeyed' | 'bad' }}
+ */
+export function unseal(m, body, fromFp, myKey, myFp) {
+  try {
+    const b64 = body.slice(SEAL_PREFIX.length)
+    if (!isSealed(body) || !/^[A-Za-z0-9_-]+$/.test(b64)) return { error: 'bad' }
+    const buf = Buffer.from(b64, 'base64url')
+    const head = KEY_ID + POINT + IV
+    if (buf.length < head + PAD + TAG || (buf.length - head - TAG) % PAD) return { error: 'bad' }
+    if (!buf.subarray(0, KEY_ID).equals(keyId(myFp))) return { error: 'rekeyed' }
+    const onePub = buf.subarray(KEY_ID, KEY_ID + POINT)
+    if (onePub[0] !== 4) return { error: 'bad' }
+    // the point is checked to be on the curve as it's imported
+    const pub = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: onePub.subarray(1, 33).toString('base64url'), y: onePub.subarray(33).toString('base64url') }, format: 'jwk' })
+    const secret = crypto.diffieHellman({ privateKey: crypto.createPrivateKey(myKey), publicKey: pub })
+    const d = crypto.createDecipheriv('aes-256-gcm', sealKey(secret, onePub, fromFp, myFp), buf.subarray(KEY_ID + POINT, head))
+    d.setAAD(sealAad(m))
+    d.setAuthTag(buf.subarray(buf.length - TAG))
+    const padded = Buffer.concat([d.update(buf.subarray(head, buf.length - TAG)), d.final()])
+    const n = padded.readUInt16BE(0)
+    if (n + 2 > padded.length || padded.subarray(n + 2).some(x => x !== 0)) return { error: 'bad' }
+    const text = padded.subarray(2, n + 2).toString('utf8')
+    // as a session's send would have left it, or the store couldn't give it back unchanged
+    if (!text || !/** @type {any} */ (text).isWellFormed() || text.includes('\0') || Buffer.byteLength(text) !== n || isSealed(text)) return { error: 'bad' }
+    return { text }
+  } catch { return { error: 'bad' } }
+}

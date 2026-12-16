@@ -57,7 +57,7 @@ export function createSessions({ q, msgRow, tx, now, safe, host }) {
       const r = msgRow(String(id))
       if (!r) continue
       s.sent.add(r.id)
-      sse(s.res, 'message', { id: r.id, from: r.from_addr, to: r.to_addr, body: r.body, sent_at: r.sent_at })
+      sse(s.res, 'message', { id: r.id, from: r.from_addr, to: r.to_addr, body: r.text ?? r.body, sent_at: r.sent_at })
     }
     if (s.res.writableLength > PUMP_BUFFER && !s.draining) {
       s.draining = true

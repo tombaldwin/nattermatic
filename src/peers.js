@@ -35,7 +35,7 @@ export const HELLO_CONCURRENCY = 2     // offline .local names tie up a DNS (lib
  */
 export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
-  const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION })
+  const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION, seal: 1 })
   const knownPeers = () => [...roster.members.values()].filter(m => m.fp !== me.fp).map(m => m.host)
 
   /** @type {Map<string, string>} host -> why it was last unreachable ('' once reached) */
@@ -60,12 +60,21 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
 
   /**
    * The version a member says it runs. Only from that member's own hello (request or reply), whose
-   * sender proved its key: what one machine says about another's version is never taken.
-   * @param {string} host @param {unknown} v
+   * sender proved its key: what one machine says about another's version is never taken. With it,
+   * whether it opens sealed messages (0.6.0 on): a hello without `seal` says it doesn't. A hello
+   * without a version it can say changes nothing, except that a machine nothing is known of yet (one
+   * before 0.3.0, which says no version) is taken as one that can't, so its mail isn't held forever.
+   * @param {string} host @param {unknown} v @param {unknown} seal
    */
-  function noteVersion(host, v) {
-    if (typeof v !== 'string' || !/^\d{1,5}\.\d{1,5}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,20})?$/.test(v) || !member(host) || host === cfg.host) return
-    if (peerRow(host)?.version !== v) q.setVersion.run(host, now(), v)
+  function noteVersion(host, v, seal) {
+    if (!member(host) || host === cfg.host) return
+    const p = peerRow(host)
+    if (typeof v !== 'string' || !/^\d{1,5}\.\d{1,5}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,20})?$/.test(v)) {
+      if (p?.seal == null && p?.version == null) q.setVersion.run(host, now(), null, 0)
+      return
+    }
+    const s = seal === 1 ? 1 : 0
+    if (p?.version !== v || p?.seal !== s) q.setVersion.run(host, now(), v, s)
   }
 
   /**
@@ -220,7 +229,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     } catch (e) { throw new Error(e instanceof PinError && !(e instanceof GateError) ? `${addr}: not a machine on this network` : `${addr}: ${errMsg(e)}`) }
     const m = roster.members.get(r.peerFp)
     if (!m) throw new Error(`${addr}: not a machine on this network`)
-    if (r.status === 200 && m.fp !== me.fp) { try { const d = JSON.parse(r.text); mergeRoster(d.records, m.fp); learnPeers(d.peers); noteVersion(m.host, d.version) } catch {} }
+    if (r.status === 200 && m.fp !== me.fp) { try { const d = JSON.parse(r.text); mergeRoster(d.records, m.fp); learnPeers(d.peers); noteVersion(m.host, d.version, d.seal) } catch {} }
     return m
   }
 
@@ -270,7 +279,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
         const data = await call(host, 'POST', '/v1/hello', helloBody(), { addr, timeout: 2500 })
         if (!cfg.routes[host]) q.upsertPeer.run(host, addr, now(), 0)
         learnPeers(data.peers)
-        noteVersion(host, data.version)
+        noteVersion(host, data.version, data.seal)
         log(`${host} is at ${addr}`)
         if (q.wake.run(host).changes) kick()
       } catch (e) {
@@ -341,19 +350,21 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     if (q.wake.run(host).changes) kick()
     mergeRoster(d.records, member(host)?.fp ?? host)
     learnPeers(d.peers)
-    noteVersion(host, d.version)
+    noteVersion(host, d.version, d.seal)
   }
 
-  /** @param {string} host */
+  /** Say hello to member `host`. Null if it answered, else why it didn't. @param {string} host @returns {Promise<string | null>} */
   async function hello(host) {
     try {
       const r = await call(host, 'POST', '/v1/hello', helloBody(), { timeout: 2500 })
       learnPeers(r.peers)
-      noteVersion(host, r.version)
+      noteVersion(host, r.version, r.seal)
       if (q.wake.run(host).changes) kick()   // it's reachable: retry anything waiting for it now
-    } catch {
+      return null
+    } catch (e) {
       // nothing answers where we think it is: look for it. Each address must prove it holds the key.
       if (!cfg.routes[host]) await Promise.all(otherAddrs(host).slice(0, 4).map(addr => probe(host, addr)))
+      return errMsg(e)
     }
   }
   /** @type {Promise<void> | null} */

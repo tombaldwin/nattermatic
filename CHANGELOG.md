@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Messages are sealed for the machine they're for.** While a machine is off, other machines hold
+  copies of its mail; until now they could read them. Now a message for another machine is sealed to
+  that machine's key (P-256 ECDH with a one-off key, HKDF-SHA256, AES-256-GCM), with the envelope's
+  addresses, id and times and both machines' keys bound in, and padded to a multiple of 256 bytes.
+  A holder sees who it's from and to, when, and roughly how big; not its text. Each message is
+  sealed and signed as it's first handed over, for a machine whose own hello says it can open sealed
+  messages. Until a machine has said, its mail waits on the sender and no copy goes anywhere. A
+  machine still on 0.5.0 or earlier gets messages as they are (a direct send says so, and the node
+  log notes it); it can still hold and pass on sealed copies for others. The most a message can say is now 48,000
+  bytes (it was 64 KB), so that sealed it still fits what every version accepts. A message can't
+  start with U+0001 (the sealed marker): one that does has it replaced.
+- e2e: `lease run`'s step no longer depends on how fast the machine is.
+
 ## 0.5.0 — 2026-12-09
 
 - **`natter log` shows what this machine's agents said to each other.** Every message an agent here

@@ -332,7 +332,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         to: { type: 'string', description: 'Recipient address "name@host", e.g. "reviewer@laptop.local". A bare name means this machine. If your user named the agent loosely (no ".local", a nickname for the machine, a description), match it against peers and use that address.' },
-        message: { type: 'string', description: 'Message text (max 64KB).' },
+        message: { type: 'string', description: 'Message text (max 48,000 bytes).' },
       },
       required: ['to', 'message'],
     },

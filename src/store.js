@@ -75,6 +75,10 @@ export function openStore(file) {
   `)
   try { db.exec(`ALTER TABLE peers ADD COLUMN alias_of TEXT`) } catch {}  // older databases
   try { db.exec(`ALTER TABLE peers ADD COLUMN version TEXT`) } catch {}   // from 0.3.0: the version each machine says it runs
+  try { db.exec(`ALTER TABLE peers ADD COLUMN seal INTEGER`) } catch {}   // from 0.6.0: whether it opens sealed messages (its own hello says)
+  // from 0.6.0: a message's text, where it isn't what went over the wire (body): one sealed for another
+  // machine, or opened here. NULL: body is the text, as in every row an older version wrote
+  try { db.exec(`ALTER TABLE messages ADD COLUMN text TEXT`) } catch {}
   return db
 }
 
@@ -95,16 +99,22 @@ export function queries(db) {
     // put its mail ahead of the rest by dating it early); and the names nothing has identified, the
     // same way as the first, so a crowd of made-up names can't keep a real one waiting
     due: db.prepare(`SELECT to_host FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host IN (SELECT value FROM json_each(?)) GROUP BY to_host ORDER BY MIN(attempts)`),
-    dueFor: db.prepare(`SELECT id,to_host,role,attempts,replicated FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host=? ORDER BY role='held', rowid LIMIT 2000`),
+    dueFor: db.prepare(`SELECT id,to_host,role,attempts,replicated,sig!='' AS signed FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host=? ORDER BY role='held', rowid LIMIT 2000`),
     dueNames: db.prepare(`SELECT to_host FROM messages WHERE state='pending' AND next_attempt<=? AND expires_at>? AND to_host NOT IN (SELECT value FROM json_each(?)) GROUP BY to_host ORDER BY MIN(attempts) LIMIT ?`),
     // handed over. A copy held for another machine is that machine's mail: its text has no more use
     // here, and shouldn't sit on a holder until it expires. Our own sent mail keeps its text, for
     // `natter log`, until it expires like the rest
-    forwarded: db.prepare(`UPDATE messages SET state='forwarded', body=CASE WHEN role='outbox' THEN body ELSE '' END, updated_at=? WHERE id=? AND ${from('forwarded')}`),
+    // (in text; one an older version sent, in body. What went over the wire has no more use)
+    forwarded: db.prepare(`UPDATE messages SET state='forwarded', body=CASE WHEN role='outbox' AND text IS NULL THEN body ELSE '' END, updated_at=? WHERE id=? AND ${from('forwarded')}`),
     // only a message still to hand over: another path may have handed it over meanwhile
     failed: db.prepare(`UPDATE messages SET state='failed', last_error=?, updated_at=? WHERE id=? AND ${from('failed')}`),
     retry: db.prepare(`UPDATE messages SET attempts=attempts+1, next_attempt=?, last_error=?, updated_at=? WHERE id=? AND state='pending'`),
     replicated: db.prepare(`UPDATE messages SET replicated=1 WHERE id=?`),
+    // a message's text where body isn't it (see openStore)
+    setText: db.prepare(`UPDATE messages SET text=? WHERE id=?`),
+    // a message for another machine, signed (and sealed, for one that opens sealed messages) when it's
+    // first handed over: once, as nothing else has seen it before
+    sign: db.prepare(`UPDATE messages SET body=?, sig=? WHERE id=? AND sig='' AND role='outbox' AND state='pending'`),
     wake: db.prepare(`UPDATE messages SET next_attempt=0 WHERE state='pending' AND to_host=?`),
     toInbox: db.prepare(`UPDATE messages SET role='inbox', state='queued', to_host=?, updated_at=? WHERE to_host=? AND ${from('inbox:queued')} RETURNING *`),
     inboxQueued: db.prepare(`SELECT id FROM messages WHERE role='inbox' AND to_name=? AND state='queued' AND expires_at>? ORDER BY sent_at LIMIT ?`),
@@ -121,7 +131,7 @@ export function queries(db) {
     gc: db.prepare(`DELETE FROM messages WHERE expires_at < ?`),
     // the text kept of sent messages already handed over (for `natter log`), oldest first: wiped when
     // the store is full, so what's kept for the log never makes this machine refuse mail
-    dropSentText: db.prepare(`UPDATE messages SET body='' WHERE rowid IN (SELECT rowid FROM messages WHERE role='outbox' AND state='forwarded' AND body!='' ORDER BY rowid LIMIT ?)`),
+    dropSentText: db.prepare(`UPDATE messages SET body='', text=NULL WHERE rowid IN (SELECT rowid FROM messages WHERE role='outbox' AND state='forwarded' AND (body!='' OR text IS NOT NULL) ORDER BY rowid LIMIT ?)`),
     counts: db.prepare(`SELECT role, state, count(*) n FROM messages GROUP BY role, state`),
     // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
     // notices written in this node's words; `match` (lower case, '' for all) in either address.
@@ -129,10 +139,10 @@ export function queries(db) {
     // (updated_at, rowid) order, oldest first, on the updated_at index. Every insert and every move sets
     // updated_at, so a follower going from point to point misses nothing, however many change at once
     // (rowids alone can't be the cursor: SQLite reuses one once the highest row is deleted)
-    logNewest: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
+    logNewest: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, COALESCE(text, body) AS body, sent_at, updated_at, state, last_error FROM messages
       WHERE role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
       ORDER BY rowid DESC LIMIT ?`),
-    logSince: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, body, sent_at, updated_at, state, last_error FROM messages
+    logSince: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, COALESCE(text, body) AS body, sent_at, updated_at, state, last_error FROM messages
       WHERE (updated_at > ? OR (updated_at = ? AND rowid > ?))
         AND role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
       ORDER BY updated_at, rowid LIMIT ?`),
@@ -145,8 +155,8 @@ export function queries(db) {
     peer: db.prepare(`SELECT * FROM peers WHERE host=?`),
     peers: db.prepare(`SELECT * FROM peers ORDER BY host`),
     setAlias: db.prepare(`UPDATE peers SET alias_of=? WHERE host=?`),
-    setVersion: db.prepare(`INSERT INTO peers(host,last_seen,configured,version) VALUES(?,?,0,?)
-      ON CONFLICT(host) DO UPDATE SET version=excluded.version`),
+    setVersion: db.prepare(`INSERT INTO peers(host,last_seen,configured,version,seal) VALUES(?,?,0,?,?)
+      ON CONFLICT(host) DO UPDATE SET version=excluded.version, seal=excluded.seal`),
     deletePeer: db.prepare(`DELETE FROM peers WHERE host=?`),
     clearAddr: db.prepare(`UPDATE peers SET addr=NULL WHERE host=?`),
     // ...except the names (a JSON list) two machines claim: that row carries the contest (see contested in peers.js)

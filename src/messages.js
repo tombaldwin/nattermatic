@@ -2,14 +2,15 @@
 // the loop that hands messages on to the machine they're for, copies left with other machines while
 // it's offline, and a send from a session or the CLI. Each row's moves are in store.js's MOVES.
 import crypto from 'node:crypto'
-import { signEnvelope, verifyEnvelope, sha256 } from './crypto.js'
+import { signEnvelope, verifyEnvelope, sha256, seal, unseal, isSealed, MAX_SEALED_TEXT } from './crypto.js'
 import { httpErr } from './errors.js'
 import { HELLO_CONCURRENCY } from './peers.js'
 import { recordBudget } from './roster.js'
 import { parseAddr, sanitizeName, errMsg, MAX_TTL_MS, NODE_NAMES } from './config.js'
 
 const MAX_BATCH = 256 << 10            // bytes of envelopes per request (well under the request limit)
-export const MAX_MSG = 64 * 1024
+export const MAX_MSG = 64 * 1024        // an envelope's body, as it goes between machines
+export const MAX_TEXT = MAX_SEALED_TEXT // what a session may send: as much as seals within MAX_MSG
 // signature checks one member may cost this node in a burst, then per minute: twice what a request may
 // carry, so a backlog handed over in batches flows, while a member can't keep a core busy. What's over is
 // answered as 'full', and the sender tries it again later (#9)
@@ -28,7 +29,7 @@ const backoff = (/** @type {number} */ n) => Math.min(BACKOFF_MAX, 2000 * 2 ** M
 /** @typedef {import('./types.js').MessageRow} MessageRow */
 /** @typedef {import('./types.js').PeerRow} PeerRow */
 /** What the forwarding loop needs of a row: the text is read only when it's being sent. */
-/** @typedef {Pick<MessageRow, 'id' | 'to_host' | 'role' | 'attempts' | 'replicated'>} DueRow */
+/** @typedef {Pick<MessageRow, 'id' | 'to_host' | 'role' | 'attempts' | 'replicated'> & { signed?: number }} DueRow */
 
 /**
  * @param {{
@@ -64,6 +65,33 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
 
   /** @type {(r: MessageRow) => Envelope} */
   const envOf = r => ({ id: r.id, from: r.from_addr, to: r.to_addr, body: r.body, sent_at: r.sent_at, expires_at: r.expires_at, sig: r.sig })
+
+  /**
+   * One of this machine's messages for another, signed as it's first handed over (to `dest`, or to a
+   * machine holding copies for it), and before that sealed for `dest` if its own hello said it opens
+   * sealed messages. Done once: the row is then sent as it is every time. Null while `dest` hasn't
+   * said whether it does (never heard from, or last heard from by a version before 0.6.0, which
+   * didn't keep it): the message waits here, and no copy goes to another machine, rather
+   * than leave its text with machines it isn't for. A row already signed (a copy held for another
+   * machine, or one an older version sent) is returned as it is.
+   * @param {MessageRow} r @param {string} dest
+   * @returns {MessageRow | null}
+   */
+  function signed(r, dest) {
+    if (r.sig) return r
+    const p = peerRow(dest), m = roster.byHost.get(dest)
+    if (!m || p?.seal == null) return null
+    const text = r.text ?? r.body
+    const u = { id: r.id, from: r.from_addr, to: r.to_addr, sent_at: r.sent_at, expires_at: r.expires_at }
+    const body = p.seal ? seal(u, text, me.fp, m.publicKey, m.fp) : text
+    if (!p.seal) once(`plain ${dest}`, `messages for ${dest} go unsealed: it runs nattermatic ${p.version ?? 'older than 0.3.0'}, which can't open sealed messages`)
+    q.sign.run(body, signEnvelope(me.key, { ...u, body }), r.id)
+    return msgRow(r.id) ?? null
+  }
+  /** Why a message for `host` waits unsigned. @param {string} host */
+  const waitWhy = host => `${host} hasn't answered yet, so this machine doesn't know whether it can open sealed messages: kept here until it does (no copies go to other machines meanwhile)`
+  /** @param {string} host */
+  const rekeyedWhy = host => `sealed for the key ${host} had before it rejoined the network: it can't open it. Send it again`
 
   /** @type {Set<string>} envelopes whose signature didn't check out: that can't change, so they aren't checked twice */
   const forged = new Set()
@@ -232,13 +260,24 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       if (v !== 'ok') return null
     }
     if (local) {
+      // sealed for this machine: opened now, once (a copy already in its inbox was opened as it came).
+      // One that won't open is refused, from anyone: no sender writes that prefix but a sealing one
+      let text = null
+      if (isSealed(env.body) && (!had || had.role === 'held')) {
+        const signer = roster.byHost.get(from)
+        if (!signer) return null
+        const o = unseal(env, env.body, signer.fp, me.key, me.fp)
+        if ('error' in o) { once(`seal ${from}`, `a message from ${from} was sealed for ${o.error === 'rekeyed' ? 'a key this machine had before it rejoined' : 'this machine but won\'t open'}: refused`); return o.error === 'rekeyed' ? 'rekeyed' : null }
+        text = o.text
+      }
       // a notice from leases@ another machine about a lease a session here holds or waits for: this
       // node writes it, in its own words, as leases@ here. The envelope is kept, read and out of sight
       // (role 'notice'), so one that's sent again (a lost answer) is answered as before and not written
       // twice. A copy already here for a session was dealt with when it came; one held here for a
       // machine (a name we didn't know was ours) hasn't been
-      const own = s.from.name === 'leases' && !isSelf(from) && (!had || had.role === 'held') ? leaseNotice(from, to.name, env.body) : null
+      const own = s.from.name === 'leases' && !isSelf(from) && (!had || had.role === 'held') ? leaseNotice(from, to.name, text ?? env.body) : null
       if (!store(env, cfg.host, to.name, own ? 'notice' : 'inbox', own ? 'delivered' : 'queued')) return null
+      if (text !== null) q.setText.run(text, env.id)
       q.claim.run(cfg.host, to.name, now(), env.id)
       if (own) { ownMessage('leases', to.name, own); q.noticed.run(now(), env.id) }
       const live = hub.awake(to.name)               // before pumping: a wait ends once it has woken the session
@@ -253,16 +292,21 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
 
   /**
    * Rows still to hand over, in request-sized batches, read as they're needed: a machine that doesn't
-   * answer costs one batch, however much is waiting for it.
-   * @param {DueRow[]} rows @returns {Generator<MessageRow[]>}
+   * answer costs one batch, however much is waiting for it. Our own are signed, and sealed for `dest`
+   * if it opens sealed messages, as they first go out; one that can't be yet (see signed) is passed
+   * to `wait` and left out.
+   * @param {DueRow[]} rows @param {string} dest the machine they're for @param {(r: MessageRow) => void} [wait]
+   * @returns {Generator<MessageRow[]>}
    */
-  function* batches(rows) {
+  function* batches(rows, dest, wait = () => {}) {
     /** @type {MessageRow[]} */
     let cur = []
     let size = 0
     for (const { id } of rows) {
-      const r = msgRow(id)
-      if (r?.state !== 'pending') continue
+      const row = msgRow(id)
+      if (row?.state !== 'pending') continue
+      const r = signed(row, dest)
+      if (!r) { wait(row); continue }
       const n = Buffer.byteLength(JSON.stringify(envOf(r))) + 1
       if (cur.length && size + n > MAX_BATCH) { yield cur; cur = []; size = 0 }
       cur.push(r)
@@ -278,13 +322,17 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
    * @returns {Promise<null | { err: unknown, rest: DueRow[] }>}
    */
   async function handOver(host, rows) {
-    for (const batch of batches(rows)) {
+    /** @type {Set<string>} */
+    const waits = new Set()
+    const wait = (/** @type {MessageRow} */ r) => { waits.add(r.id); q.retry.run(now() + backoff(r.attempts), waitWhy(host), now(), r.id) }
+    for (const batch of batches(rows, host, wait)) {
       try {
         // addressed under a name only we use for this machine: tell it they're for it
         const res = await call(host, 'POST', '/v1/deliver', { messages: batch.map(envOf), mine: batch.filter(r => r.role === 'outbox' && r.to_host !== host).map(r => r.id) })
         const results = res.results || {}
         const unknown = new Set(Array.isArray(res.unknown) ? res.unknown : [])
         const noRoom = new Set(Array.isArray(res.full) ? res.full : [])
+        const rekeyed = new Set(Array.isArray(res.rekeyed) ? res.rekeyed : [])
         let tell = false
         tx(() => {
           for (const r of batch) {
@@ -292,12 +340,13 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
             // it hasn't heard of the sending machine yet: tell it what we know, then try again later
             else if (unknown.has(r.id)) { q.retry.run(now() + backoff(r.attempts), `${host} doesn't know the sender yet`, now(), r.id); tell ||= r.attempts < 3 }
             else if (noRoom.has(r.id)) q.retry.run(now() + backoff(r.attempts), `no room on ${host} for now`, now(), r.id)
+            else if (rekeyed.has(r.id)) q.failed.run(rekeyedWhy(host), now(), r.id)
             else q.failed.run(`rejected by ${host} (invalid or malformed message)`, now(), r.id)
           }
         })
         if (tell) setImmediate(() => { hello(host).catch(e => log(`hello to ${host} failed: ${errMsg(e)}`)) })
       } catch (err) {
-        const rest = rows.slice(rows.findIndex(r => r.id === batch[0].id))
+        const rest = rows.slice(rows.findIndex(r => r.id === batch[0].id)).filter(r => !waits.has(r.id))
         tx(() => { for (const r of rest) q.retry.run(now() + backoff(r.attempts), errMsg(err), now(), r.id) })
         return { err, rest }
       }
@@ -368,6 +417,8 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       tx(() => { for (const r of rows) q.retry.run(now() + backoff(r.attempts), why, now(), r.id) })
       return
     }
+    // whether it opens sealed messages, before the first of ours for it is written: from its own hello
+    if (rows.some(r => r.role === 'outbox' && !r.signed) && peerRow(dest)?.seal == null) await hello(dest)
     const failure = await handOver(dest, rows)
     // in the background: trying several (possibly offline) holders must not stall deliveries
     if (failure) replicate(dest, failure.rest.filter(r => r.role === 'outbox' && !r.replicated))
@@ -398,7 +449,7 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       if (holders >= REPLICATE_TO) break
       try {
         let stored = 0
-        for (const batch of batches(rows)) {
+        for (const batch of batches(rows, host)) {
           const { results } = await call(p.host, 'POST', '/v1/deliver', { messages: batch.map(envOf) }, { timeout: 3000 })
           for (const r of batch) if (results?.[r.id]) { copies.set(r.id, (copies.get(r.id) || 0) + 1); stored++ }
         }
@@ -430,7 +481,15 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       names.add(row.to_name)
       let from
       try { from = parseAddr(row.from_addr, '') } catch { continue }
-      const own = from.name === 'leases' && !isSelf(from.host) ? leaseNotice(from.host, row.to_name, row.body) : null
+      let text = row.text ?? row.body
+      if (row.text == null && isSealed(row.body)) {
+        const signer = roster.byHost.get(from.host)
+        const o = signer ? unseal(envOf(row), row.body, signer.fp, me.key, me.fp) : /** @type {const} */ ({ error: 'bad' })
+        text = 'error' in o ? '(a sealed message for this machine that it couldn\'t open)' : o.text
+        q.setText.run(text, row.id)
+        if ('error' in o) continue
+      }
+      const own = from.name === 'leases' && !isSelf(from.host) ? leaseNotice(from.host, row.to_name, text) : null
       if (own) { ownMessage('leases', row.to_name, own); q.noticed.run(now(), row.id) }
     }
     for (const n of names) pump(n)
@@ -448,8 +507,9 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     const fromName = sanitizeName(d.from || 'cli')
     if (!asNode && NODE_NAMES.has(fromName)) throw httpErr(403, `${fromName} is a name this machine's node sends as: nothing else can send as ${fromName}@${cfg.host}`)
     if (typeof d.body !== 'string' || !d.body) throw httpErr(400, 'message body required')
-    const body = /** @type {any} */ (d.body).toWellFormed().replaceAll('\0', '\uFFFD')     // what the store can give back unchanged
-    if (Buffer.byteLength(body) > MAX_MSG) throw httpErr(413, `message too large (max ${MAX_MSG} bytes)`)
+    // what the store can give back unchanged; and never starting as a sealed body does (see crypto.js)
+    const body = /** @type {any} */ (d.body).toWellFormed().replaceAll('\0', '\uFFFD').replace(/^\u0001/, '\uFFFD')
+    if (Buffer.byteLength(body) > MAX_TEXT) throw httpErr(413, `message too large (max ${MAX_TEXT} bytes)`)
     if (!d.to) throw httpErr(400, 'recipient required (name@host)')
     let to
     try { to = parseAddr(d.to, cfg.host) } catch (e) { throw httpErr(400, `bad recipient "${d.to}": ${errMsg(e)}`) }
@@ -481,9 +541,9 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       sent_at: now(),
       expires_at: now() + (Number(d.ttl_ms) > 0 ? Math.min(Number(d.ttl_ms), cfg.ttlMs) : cfg.ttlMs),
     }
-    /** @type {Envelope} */
-    const e = { ...unsigned, sig: signEnvelope(me.key, unsigned) }
     if (to.host === cfg.host) {
+      /** @type {Envelope} */
+      const e = { ...unsigned, sig: signEnvelope(me.key, unsigned) }
       let st
       try { st = accept(e) } catch (err) { throw httpErr(503, `could not queue message: ${errMsg(err)}`) }
       if (st === 'unknown-sender') throw httpErr(409, `this machine (${cfg.host}) isn't on its member list, so nothing was sent: run \`natter setup\``)
@@ -492,34 +552,49 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
       if (!st) throw httpErr(500, 'could not queue message')
       return { id: e.id, to: e.to, status: `${d.to !== e.to && String(d.to).includes('@') ? `${parseAddr(d.to, cfg.host).host} is this machine — ` : ''}${hub.status(to.name, st === 'live')}` }
     }
+    // for another machine: signed, and sealed if it opens sealed messages, as it's first handed over
+    // (see signed), so it's stored unsigned, with its text kept apart from what goes over the wire
+    const e = unsigned
+    const put = (/** @type {number} */ next) => tx(() => {
+      q.insert.run(e.id, e.from, e.to, to.host, to.name, e.body, e.sent_at, e.expires_at, '', 'outbox', 'pending', next, now())
+      q.setText.run(e.body, e.id)
+    })
     if (d.queued === true) {
-      q.insert.run(e.id, e.from, e.to, to.host, to.name, e.body, e.sent_at, e.expires_at, e.sig, 'outbox', 'pending', 0, now())
+      put(0)
       kick()
       return { id: e.id, to: e.to, status: `queued for ${to.host}` }
     }
     // hidden from the flush loop while we try the direct hand-off, so it isn't sent twice
     inFlight.add(e.id)
-    q.insert.run(e.id, e.from, e.to, to.host, to.name, e.body, e.sent_at, e.expires_at, e.sig, 'outbox', 'pending', now() + IN_FLIGHT_MS, now())
-    let remote = null, copies = false, refused = false
+    put(now() + IN_FLIGHT_MS)
+    // whether it went as it is (decided as it's signed: once handed over, its body is wiped)
+    let remote = null, copies = false, refused = false, plain = false
     try {
       if (!member(to.host)) throw new Error(notMember(to.host))
+      // whether it opens sealed messages: from its own hello, once (afterwards it's known)
+      const why = peerRow(to.host)?.seal == null ? await Promise.race([hello(to.host), new Promise(r => setTimeout(() => r('no answer yet'), 3000).unref())]) : null
+      const row = msgRow(e.id), ready = row && signed(row, to.host)
+      if (!ready) throw new Error(why ? `${why}; it hasn't said yet whether it can open sealed messages, so this is kept here until it does (no copies go to other machines meanwhile)` : waitWhy(to.host))
+      plain = !isSealed(ready.body)
+      const env = envOf(ready)
       /** @type {NodeJS.Timeout | undefined} */
       let wait
       const res = await Promise.race([
-        call(to.host, 'POST', '/v1/deliver', { messages: [e] }, { deadline: SEND_WAIT_MS }),   // ended, not just left running
+        call(to.host, 'POST', '/v1/deliver', { messages: [env] }, { deadline: SEND_WAIT_MS }),   // ended, not just left running
         new Promise((_, reject) => { wait = setTimeout(() => reject(new Error('no answer yet')), SEND_WAIT_MS) }),
       ]).finally(() => clearTimeout(wait))
       remote = res.results?.[e.id]
       if (remote) q.forwarded.run(now(), e.id)
       else if (Array.isArray(res.unknown) && res.unknown.includes(e.id)) throw new Error(`${to.host} doesn't know this machine yet`)
       else if (Array.isArray(res.full) && res.full.includes(e.id)) { refused = true; q.retry.run(now() + backoff(0), `no room on ${to.host} for now`, now(), e.id) }
+      else if (Array.isArray(res.rekeyed) && res.rekeyed.includes(e.id)) q.failed.run(rekeyedWhy(to.host), now(), e.id)
       else q.failed.run(`rejected by ${to.host} (invalid or malformed message)`, now(), e.id)
     } catch (err) {
       q.retry.run(now() + backoff(0), errMsg(err), now(), e.id)
       const row = msgRow(e.id)
       // the message is stored durably now: answer the client and hand out copies in the background
       // (trying several offline candidates in turn could otherwise outlast the client's timeout)
-      if (row?.state === 'pending' && member(to.host) && holderCandidates(to.host).length) { copies = true; replicate(to.host, [row]) }
+      if (row?.state === 'pending' && row.sig && member(to.host) && holderCandidates(to.host).length) { copies = true; replicate(to.host, [row]) }
     } finally { inFlight.delete(e.id) }
     const r = msgRow(e.id)
     if (!r) throw httpErr(500, 'message vanished from the store')
@@ -529,11 +604,14 @@ export function createMessages({ cfg, q, roster, me, now, log, tx, msgRow, isSel
     else if (r.state === 'failed') status = `FAILED: ${r.last_error}`
     else if (refused) status = `${to.host} has no room for more messages to ${to.name} for now; queued here — will deliver once it has`
     else status = `${to.host} unreachable (${r.last_error}); queued — will deliver when it comes back` + (copies ? ' (also offering copies to other online machines)' : '')
+    // sent as it is, to a machine that has said it runs a version that can't open sealed messages
+    const p = peerRow(to.host)
+    if (plain && r.role === 'outbox' && r.state !== 'failed') status += ` (not sealed: ${to.host} runs nattermatic ${p?.version ?? 'older than 0.6.0'}, which can't open sealed messages, so any machine holding a copy for it can read it; upgrade it)`
     return { id: e.id, to: e.to, status }
   }
 
   /** @param {string} to */
   const fullError = to => httpErr(429, `not sent: too many messages are waiting for ${to}, or this machine's message store is full. Try again once they've been read`)
 
-  return { envOf, removedHost, full, accept, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
+  return { envOf, signed, removedHost, full, accept, takeIn, kick, flush, routeFor, holderCandidates, replicate, localSend, fullError, inFlight }
 }
