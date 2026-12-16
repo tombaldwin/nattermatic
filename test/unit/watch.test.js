@@ -27,6 +27,8 @@ const fake = () => {
     /** @param {'GET' | 'POST'} method @param {string} p @param {any} [obj] @param {string} [query] */
     req: async (method, p, obj, query = '') => {
       asked.push(`${method} ${p}${query}${obj ? ` ${JSON.stringify(obj)}` : ''}`)
+      if (p === '/local/log' && query.includes('is%3Alost')) throw Object.assign(new Error('is:lost isn\'t something to search for'), { status: 400 })
+      if (p === '/local/activity') return { at: 1, minutes: 30, agents: {} }
       if (p === '/local/log') return { now: 5, messages: [{ seq: 1, id: 'm', role: 'inbox', state: 'pushed', body: '<img src=x onerror=alert(1)>' }] }
       if (p === '/local/status') return { host: 'a.local', version: '9', members: [{ host: 'a.local', self: true, version: '9' }, { host: 'b.local', version: '8' }], sessions: ['api'], pending: [{ to_addr: 'x@b.local', last_error: 'down' }] }
       if (p === '/local/peers') return { local: ['api'], remote: [{ host: 'b.local', online: true, sessions: ['rev'] }] }
@@ -69,7 +71,17 @@ test('the link works once: its token buys one session key; reads need the key; n
     const m = JSON.parse(log.body).messages[0]
     assert.equal(m.body, '<img src=x onerror=alert(1)>', 'text passed on as it is: the page shows it as text')
     assert.equal(m.state_text, 'shown')
-    assert.ok(local.asked.includes('GET /local/log?t=3&r=4&limit=10'), local.asked.join('\n'))
+    assert.ok(local.asked.includes('GET /local/log?t=3&r=4&limit=10&with=x'), local.asked.join('\n'))
+    // the search goes to the node as it is (the node reads it, never this), cut to its longest
+    await get(w.port, `/api/log?limit=5&before=9&with=${encodeURIComponent('agent:a b ' + 'z'.repeat(600))}`, auth)
+    assert.ok(local.asked.includes(`GET /local/log?${new URLSearchParams({ limit: '5', before: '9', with: 'agent:a b ' + 'z'.repeat(490) })}`), local.asked.at(-1))
+    // a search the node can't read: why, for the page to say under the box
+    const bad = await get(w.port, '/api/log?with=is%3Alost', auth)
+    assert.equal(bad.status, 400)
+    assert.deepEqual(JSON.parse(bad.body), { error: 'is:lost isn\'t something to search for', search: true })
+    const act = await get(w.port, '/api/activity', auth)
+    assert.equal(act.status, 200)
+    assert.ok(local.asked.includes('GET /local/activity?minutes=30'))
   } finally { await w.close() }
 })
 

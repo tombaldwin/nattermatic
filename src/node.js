@@ -22,6 +22,7 @@ import { exporterOf, PROTO, MAX_BODY as MAX_REQ } from './tls.js'
 import { SEA, PKG_ROOT, readAsset, appBundle } from './self.js'
 import { renameOldDb } from './legacy.js'
 import { httpErr } from './errors.js'
+import { compile } from './logquery.js'
 import { leaseApi } from './lease-api.js'
 import { createSessions } from './sessions.js'
 import { createAutoUpgrade } from './autoupgrade.js'
@@ -526,21 +527,40 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         const rows = q.history.all(sanitizeName(u.searchParams.get('name')), limit)
         return reply(res, 200, { messages: rows.map(r => ({ id: r.id, from: r.from_addr, body: r.text ?? r.body, sent_at: r.sent_at, state: r.state })) })
       }
-      case 'GET /local/log': {                 // natter log: what this machine's agents sent and were sent
+      case 'GET /local/log': {                 // natter log, natter watch: what this machine's agents sent and were sent
         const num = (/** @type {string} */ k) => Math.max(0, Math.floor(Number(u.searchParams.get(k))) || 0)
         const limit = Math.max(1, Math.min(num('limit') || 50, 1000))
-        const match = String(u.searchParams.get('with') || '').slice(0, 300).replace(/[A-Z]/g, c => c.toLowerCase())   // as SQLite's lower(): ASCII only
+        /** @type {{ where: string, params: (string | number)[] }} */
+        let f
+        try { f = compile(String(u.searchParams.get('with') || ''), [cfg.host, ...selfAliases]) } catch (e) { throw httpErr(400, errMsg(e)) }
         // `next` is where to ask from next time: after the last row given if there may be more, else now
-        // (rows changed later than this answer come after it, whatever their rowid)
+        // (rows changed later than this answer come after it, whatever their rowid). `older`: where to
+        // ask from for older ones (before=), if there may be any
         const t = now()
         if (!u.searchParams.has('t')) {
-          const rows = q.logNewest.all(match, match, match, limit).reverse()
-          return reply(res, 200, { next: { t, r: 0 }, messages: rows })
+          const rows = q.log({ ...f, before: num('before') || undefined, limit })
+          const older = rows.length === limit ? Number(rows[rows.length - 1].seq) : null
+          return reply(res, 200, { next: { t, r: 0 }, older, messages: rows.reverse() })
         }
-        const rows = q.logSince.all(num('t'), num('t'), num('r'), match, match, match, limit)
+        const rows = q.log({ ...f, since: { t: num('t'), r: num('r') }, limit })
         const last = rows[rows.length - 1]
         const next = rows.length === limit ? { t: Number(last.updated_at), r: Number(last.seq) } : { t, r: 0 }
         return reply(res, 200, { next, messages: rows })
+      }
+      case 'GET /local/activity': {            // natter watch: how many messages each agent sent and was sent, a minute at a time
+        const minutes = Math.max(1, Math.min(Math.floor(Number(u.searchParams.get('minutes'))) || 30, 240))
+        const t = now(), from = t - minutes * 60_000
+        /** @type {Record<string, number[]>} */
+        const agents = {}
+        for (const r of /** @type {any[]} */ (q.activity.all(from))) {
+          const i = Math.min(minutes - 1, Math.floor((Number(r.sent_at) - from) / 60_000))
+          if (i < 0) continue
+          for (const a of new Set([r.from_addr, r.to_addr])) {
+            if (/^leases@/i.test(a)) continue
+            ;(agents[a] ??= Array(minutes).fill(0))[i]++
+          }
+        }
+        return reply(res, 200, { at: t, minutes, agents })
       }
       case 'GET /local/status':
         return reply(res, 200, {

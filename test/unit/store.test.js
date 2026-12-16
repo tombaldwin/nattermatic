@@ -5,6 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openStore, queries, MOVES } from '../../src/store.js'
+import { compile } from '../../src/logquery.js'
 
 const ROLES = ['outbox', 'held', 'inbox', 'notice']
 const STATES = ['pending', 'forwarded', 'queued', 'pushed', 'delivered', 'expired', 'failed']
@@ -99,22 +100,25 @@ test('the log: this machine\'s own messages, sent and received, newest first; no
   q.insert.run('in', 'b@h', 'me@a', 'a', 'me', 'hello', 2, 9e12, 'sig', 'inbox', 'queued', 0, 12)
   q.insert.run('note', 'leases@h', 'me@a', 'a', 'me', 'x', 3, 9e12, 'sig', 'notice', 'delivered', 0, 13)
   const ids = (/** @type {any[]} */ rows) => rows.map(r => r.id)
-  const all = (/** @type {string} */ m = '') => [m, m, m]
-  assert.deepEqual(ids(q.logNewest.all(...all(), 50)), ['in', 'out'])
-  assert.deepEqual(ids(q.logNewest.all(...all('b@h'), 1)), ['in'], 'newest first, as many as asked')
-  assert.deepEqual(ids(q.logNewest.all(...all('nobody'), 50)), [])
+  const find = (/** @type {string} */ m, /** @type {number} */ limit = 50, /** @type {any} */ o = {}) => q.log({ ...compile(m, ['a']), limit, ...o })
+  const since = (/** @type {number} */ t, /** @type {number} */ r, /** @type {number} */ limit = 50) => q.log({ since: { t, r }, limit })
+  assert.deepEqual(ids(find('')), ['in', 'out'])
+  assert.deepEqual(ids(find('b@h', 1)), ['in'], 'newest first, as many as asked')
+  assert.deepEqual(ids(find('nobody')), [])
+  const inSeq = Number(find('').find((/** @type {any} */ r) => r.id === 'in').seq)
+  assert.deepEqual(ids(find('', 50, { before: inSeq })), ['out'], 'older than a point')
   // since a point: what was added or changed after it, oldest change first
-  assert.deepEqual(ids(q.logSince.all(10, 10, 0, ...all(), 50)), ['out', 'in'], 'the point\'s own time counts, after its rowid')
-  const outSeq = Number(/** @type {any} */ (q.logNewest.all(...all(), 50)).find((/** @type {any} */ r) => r.id === 'out').seq)
-  assert.deepEqual(ids(q.logSince.all(10, 10, outSeq, ...all(), 50)), ['in'])
-  assert.deepEqual(ids(q.logSince.all(12, 12, 999, ...all(), 50)), [])
+  assert.deepEqual(ids(since(10, 0)), ['out', 'in'], 'the point\'s own time counts, after its rowid')
+  const outSeq = Number(find('').find((/** @type {any} */ r) => r.id === 'out').seq)
+  assert.deepEqual(ids(since(10, outSeq)), ['in'])
+  assert.deepEqual(ids(since(12, 999)), [])
   q.forwarded.run(20, 'out')
-  assert.deepEqual(ids(q.logSince.all(12, 12, 999, ...all(), 50)), ['out'], 'a change comes after, whatever its rowid')
+  assert.deepEqual(ids(since(12, 999)), ['out'], 'a change comes after, whatever its rowid')
   // many changed in one millisecond: a page at a time, none skipped
   for (let i = 0; i < 5; i++) q.insert.run(`b${i}`, 'me@a', 'z@h', 'h', 'z', 'x', 1, 9e12, 'sig', 'outbox', 'pending', 0, 30)
-  const page1 = /** @type {any[]} */ (q.logSince.all(29, 29, 0, ...all(), 3))
+  const page1 = /** @type {any[]} */ (since(29, 0, 3))
   const last = page1[page1.length - 1]
-  const page2 = /** @type {any[]} */ (q.logSince.all(last.updated_at, last.updated_at, last.seq, ...all(), 3))
+  const page2 = /** @type {any[]} */ (since(last.updated_at, last.seq, 3))
   assert.deepEqual([...ids(page1), ...ids(page2)], ['b0', 'b1', 'b2', 'b3', 'b4'])
   db.close()
 })

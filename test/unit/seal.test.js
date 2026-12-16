@@ -81,7 +81,7 @@ function network() {
     /** Every byte this machine has stored of messages, as text. */
     const everything = () => JSON.stringify(db.prepare(`SELECT * FROM messages`).all())
     const rows = () => /** @type {any[]} */ (db.prepare(`SELECT * FROM messages ORDER BY rowid`).all())
-    const log = () => /** @type {any[]} */ (q.logNewest.all('', '', '', 50))
+    const log = () => /** @type {any[]} */ (q.log({ limit: 50 }))
     const history = (/** @type {string} */ name) => /** @type {any[]} */ (q.history.all(name, 50)).map(r => r.text ?? r.body)
     return { host, me, db, q, messages, heard, selfAliases, everything, rows, log, history }
   }
@@ -250,7 +250,7 @@ test('the store: a sent message keeps its text apart from what went over the wir
   q.forwarded.run(2, 's')
   let r = /** @type {any} */ (q.get.get('s'))
   assert.deepEqual([r.body, r.text], ['', 'the text'])
-  assert.equal(/** @type {any} */ (q.logNewest.all('', '', '', 5))[0].body, 'the text')
+  assert.equal(/** @type {any} */ (q.log({ limit: 5 }))[0].body, 'the text')
   assert.equal(q.dropSentText.run(10).changes, 1)
   r = /** @type {any} */ (q.get.get('s'))
   assert.deepEqual([r.body, r.text], ['', null])

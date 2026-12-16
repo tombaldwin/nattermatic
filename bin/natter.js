@@ -172,7 +172,7 @@ async function main() {
       return
     }
     case 'log': {
-      if (pos.length) throw new Error('usage: natter log [--with <text>] [--limit <n>] [--follow] [--json]')
+      if (pos.length) throw new Error('usage: natter log [--with <search>] [--limit <n>] [--follow] [--json]')
       const limit = flags.limit === undefined ? 50 : Number(flags.limit)
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) usage('--limit takes a whole number from 1 to 1000')
       const local = await client()

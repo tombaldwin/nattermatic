@@ -175,7 +175,7 @@ export class Local {
     /** @type {any} */
     let data = {}
     try { data = r.text ? JSON.parse(r.text) : {} } catch {}
-    if (r.status < 200 || r.status >= 300) throw new Error(data.error || `HTTP ${r.status}`)
+    if (r.status < 200 || r.status >= 300) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status })
     return data
   }
 

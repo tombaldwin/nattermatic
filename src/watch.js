@@ -20,6 +20,8 @@ import path from 'node:path'
 import { readAsset } from './self.js'
 import { stateText } from './log.js'
 import { safeEq } from './crypto.js'
+import { MAX_QUERY } from './logquery.js'
+import { errMsg } from './config.js'
 
 // the page's files: in the package under src/watch/, and embedded in the macOS app under the same names
 const FILES = /** @type {const} */ ({
@@ -134,14 +136,23 @@ export function startWatch(local, { port = 0 } = {}) {
       if (!key || !auth.startsWith('Bearer ') || !safeEq(auth.slice(7), key)) return json(403, { error: 'Open the link natter watch printed (it works once).' })
       if (u.pathname === '/api/log') {
         const q = new URLSearchParams()
-        for (const k of ['t', 'r', 'limit']) {
+        for (const k of ['t', 'r', 'limit', 'before']) {
           const v = u.searchParams.get(k)
           if (v !== null && /^\d{1,16}$/.test(v)) q.set(k, v)
         }
-        const r = await local.req('GET', '/local/log', undefined, `?${q}`)
+        // the search (logquery.js): the node reads it, as it does natter log --with
+        const w = u.searchParams.get('with')
+        if (w) q.set('with', w.slice(0, MAX_QUERY))
+        let r
+        try { r = await local.req('GET', '/local/log', undefined, `?${q}`) } catch (e) {
+          // a search the node can't read says why, as the page's answer, not as the node failing
+          if (/** @type {any} */ (e)?.status === 400) return json(400, { error: errMsg(e), search: true })
+          throw e
+        }
         // each state in the words natter log uses
         return json(200, { ...r, messages: (r.messages || []).map((/** @type {any} */ m) => ({ ...m, state_text: stateText(m) })) })
       }
+      if (u.pathname === '/api/activity') return json(200, await local.req('GET', '/local/activity', undefined, '?minutes=30'))
       if (u.pathname === '/api/state') return json(200, await watchState(local, getPeers))
       return send(404, 'not found')
     } catch (e) {

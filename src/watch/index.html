@@ -21,6 +21,8 @@
   <nav class="side" aria-label="Conversations and machines">
     <h2>Conversations</h2>
     <ul id="threads" class="threads"></ul>
+    <h2>Activity <span class="h2note">last 30 min</span></h2>
+    <ul id="activity" class="activity"></ul>
     <h2>Machines</h2>
     <ul id="machines" class="machines"></ul>
     <h2>Leases</h2>
@@ -29,15 +31,57 @@
     <ul id="pending" class="pending"></ul>
   </nav>
   <main class="main">
+    <div class="filters" id="filters">
+      <div class="searchrow">
+        <input id="search" class="search" type="search" autocomplete="off" spellcheck="false"
+          placeholder="Search  ( / )   e.g. agent:reviewer is:failed" aria-label="Search messages">
+        <select id="machine" class="machine-pick" aria-label="Machine">
+          <option value="">Every machine</option>
+          <option value="here">This machine only</option>
+        </select>
+        <div class="states" role="group" aria-label="State">
+          <button type="button" data-state="" class="on">All</button>
+          <button type="button" data-state="waiting">Waiting</button>
+          <button type="button" data-state="failed">Failed</button>
+        </div>
+        <button type="button" id="bell" class="iconbtn" aria-haspopup="true" aria-expanded="false" title="Notifications">🔔</button>
+        <button type="button" id="keys" class="iconbtn" title="Keyboard shortcuts ( ? )">?</button>
+      </div>
+      <div id="notify" class="pop" hidden>
+        <label><input type="checkbox" id="n-failed"> A message fails to send</label>
+        <label><input type="checkbox" id="n-match"> A new message matches the search</label>
+        <p class="quiet" id="n-note">Only while this tab is in the background.</p>
+      </div>
+      <div id="help" class="pop help" hidden>
+        <dl>
+          <dt>/</dt><dd>search</dd>
+          <dt>Esc</dt><dd>leave the search, close a message, close this</dd>
+          <dt>j / k</dt><dd>next / previous message</dd>
+          <dt>Enter</dt><dd>open or close the message</dd>
+          <dt>c</dt><dd>only its conversation</dd>
+          <dt>m</dt><dd>mute its sender</dd>
+          <dt>g</dt><dd>to the newest, and follow</dd>
+          <dt>?</dt><dd>this</dd>
+        </dl>
+        <p class="quiet">Search words: <code>from:</code> <code>to:</code> <code>agent:</code> an agent (its name, or name@machine) ·
+          <code>on:</code> a machine, <code>on:here</code> · <code>is:failed</code> <code>waiting</code> <code>sent</code>
+          <code>shown</code> <code>read</code> <code>in</code> <code>out</code> <code>lease</code> · <code>-</code> in front leaves out ·
+          the same as <code>natter log --with</code>.</p>
+      </div>
+      <div id="searcherr" class="searcherr" hidden></div>
+      <div id="muted" class="muted" hidden></div>
+    </div>
     <div class="title" id="title">Everything</div>
+    <button type="button" id="earlier" class="earlier" hidden>Show earlier</button>
     <ol id="feed" class="feed" aria-live="polite"></ol>
-    <p id="empty" class="empty" hidden>No messages yet. When an agent on this machine sends or is sent one, it shows up here.</p>
+    <p id="empty" class="empty" hidden></p>
+    <button type="button" id="newpill" class="newpill" hidden></button>
     <div id="broken" class="broken" hidden>
       <img src="/broken.svg" alt="">
       <p id="broken-text"></p>
     </div>
   </main>
 </div>
-<footer class="foot">A <strong>polymorphism</strong> production · messages sent by or to agents on this machine, kept until they expire (7 days by default) · read only</footer>
+<footer class="foot">A <strong>polymorphism</strong> production · messages sent by or to agents on this machine, kept until they expire (7 days by default); the page holds the newest few hundred, and Show earlier goes further back · read only</footer>
 </body>
 </html>

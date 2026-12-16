@@ -73,7 +73,7 @@ NATTERMATIC_AUTONOMY=<level> set. Whatever the choice, agents check with you bef
 destructive or security-sensitive a peer asks for.`,
   },
   {
-    name: 'log', args: '[--with <text>] [--limit <n>] [--follow]', summary: 'show the messages this machine\'s agents sent and were sent',
+    name: 'log', args: '[--with <search>] [--limit <n>] [--follow]', summary: 'show the messages this machine\'s agents sent and were sent',
     help: `Shows the messages agents on this machine sent and were sent, oldest first (each is kept until
 it expires: after 7 days, unless ttlDays in config.json says otherwise; if the store fills up, the
 text of sent messages goes first, oldest first, so keeping it never stops mail coming in), with where each has got to: a sent message is waiting to send, sent, or failed; a message for an agent
@@ -81,7 +81,10 @@ here is waiting for its session, shown (pushed into a live session, which gives 
 read (taken by its inbox). Conversations between two other machines aren't here: each machine keeps
 only its own agents' messages.
 
-  --with <text>   only messages to or from an address containing <text> (an agent, a machine)
+  --with <search> only the messages a search finds: words in an address or the text, and
+                  from:<agent>  to:<agent>  agent:<agent>  on:<machine>  on:here
+                  is:failed|waiting|sent|shown|read|in|out|lease, any of them with - in front
+                  to leave out (e.g. --with "agent:reviewer is:failed -on:here")
   --limit <n>     how many of the newest to show at first (default 50)
   --follow        keep going: show each new message, and each one that moves on, as it happens
   --json          the messages as JSON lines, one per message`,

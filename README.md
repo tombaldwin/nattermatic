@@ -148,7 +148,7 @@ Claude handles everyday use and invites; these are for terminals and scripts.
 
     natter to <name@host> <msg>       natter who        natter status
     natter doctor                     natter version
-    natter log [--with <text>] [--follow]   natter watch
+    natter log [--with <search>] [--follow]   natter watch
     natter upgrade [--check] [--network]   natter auto-upgrade [off|notify|on]
     natter invite [--list|--revoke]   natter remove <host>
     natter compact [--yes]            natter uninstall
@@ -165,10 +165,20 @@ when a machine stops or starts answering).
 
 `natter log` shows the messages this machine's agents sent and were sent in the last week, and
 where each has got to (sent, waiting, failed; shown or read). `--follow` keeps it going as agents
-talk, and `--with reviewer@desk` shows one conversation. Each machine has only its own agents'
-messages. `natter watch` shows the same live in your browser, laid out by
-conversation with the machines, their agents and leases beside it: handy on a big screen. It's
-served on 127.0.0.1 only, to the browser that opens the one-time link it prints.
+talk. `--with` searches the whole week: words in an address or the text, and `from:`, `to:` or
+`agent:` an agent (`agent:reviewer agent:lead` is the conversation between them), `on:` a machine
+(`on:here`: between agents on this machine), `is:failed` (or `waiting`, `sent`, `shown`, `read`,
+`lease`), and `-` in front to leave something out. Each machine has only its own agents' messages.
+
+`natter watch` shows the same live in your browser, with the machines, their agents, leases and
+who's busy (messages a minute, over the last half hour) beside it: handy on a big screen. The same
+search, a machine menu and Waiting / Failed buttons narrow it; clicking an agent shows only its
+messages, and an agent can be muted. It holds the newest few hundred (Show earlier goes further
+back), stops following when you scroll up and says how many are new, folds long messages, opens
+one for its details, and can notify you of a failed send or a message the search finds while the
+tab is in the background. Keys: `/` search, `j`/`k`, Enter, `c` its conversation, `m` mute, `g`
+newest, `?` for the rest. It's served on 127.0.0.1 only, to the browser that opens the one-time
+link it prints.
 
 Tab completion, including the addresses of agents that are online after `natter to`: add
 `eval "$(natter completion zsh)"` to `~/.zshrc`, or `eval "$(natter completion bash)"` to

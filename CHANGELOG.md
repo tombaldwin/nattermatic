@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Searching messages.** `natter log --with` and `natter watch` take the same search, run by the
+  node over everything it keeps: words in an address or the text; `from:`, `to:` and `agent:` an
+  agent (two `agent:` words: their conversation); `on:` a machine, `on:here` for conversations
+  between agents on this machine; `is:failed`, `waiting`, `sent`, `shown`, `read`, `in`, `out`,
+  `lease`; and `-` in front to leave something out.
+- **`natter watch`, for longer sessions.** A search box, a machine menu (with "this machine only")
+  and Waiting / Failed buttons; clicking an agent filters to it, and agents can be muted. The page
+  holds the newest few hundred messages instead of all of them (Show earlier loads older ones), stops
+  following when you scroll up and shows how many are new, folds long messages, and opens one for its
+  details. An activity strip shows each agent's messages a minute over the last half hour. Lease
+  notices are lines in the feed, as are leases claimed and ended while the page is open. Browser
+  notifications, if you turn them on, for a failed send or a message the search finds, while the tab
+  is in the background. Keyboard: `/`, `j`/`k`, Enter, `c`, `m`, `g`, `?`.
+
 ## 0.7.0 — 2026-12-16
 
 - **Upgrades are checked on the machine, and machines can upgrade themselves.** On the Mac app,

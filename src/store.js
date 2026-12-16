@@ -88,6 +88,14 @@ export function openStore(file) {
  * @param {import('node:sqlite').DatabaseSync} db
  */
 export function queries(db) {
+  // statements made from a search (log): the same search is the same text, so kept, a few
+  /** @type {Map<string, import('node:sqlite').StatementSync>} */
+  const made = new Map()
+  const prepared = (/** @type {string} */ sql) => {
+    let st = made.get(sql)
+    if (!st) { if (made.size >= 50) made.delete(/** @type {string} */ (made.keys().next().value)); st = db.prepare(sql); made.set(sql, st) }
+    return st
+  }
   return {
     insert: db.prepare(`INSERT OR IGNORE INTO messages
       (id,from_addr,to_addr,to_host,to_name,body,sent_at,expires_at,sig,role,state,next_attempt,updated_at)
@@ -133,19 +141,23 @@ export function queries(db) {
     // the store is full, so what's kept for the log never makes this machine refuse mail
     dropSentText: db.prepare(`UPDATE messages SET body='', text=NULL WHERE rowid IN (SELECT rowid FROM messages WHERE role='outbox' AND state='forwarded' AND (body!='' OR text IS NOT NULL) ORDER BY rowid LIMIT ?)`),
     counts: db.prepare(`SELECT role, state, count(*) n FROM messages GROUP BY role, state`),
-    // what this machine's agents sent and were sent (`natter log`): not copies held for others, nor lease
-    // notices written in this node's words; `match` (lower case, '' for all) in either address.
-    // logNewest: the newest, newest first. logSince: what was added or changed after a point in
+    // what this machine's agents sent and were sent (`natter log`, natter watch): not copies held for
+    // others, nor lease notices written in this node's words; `where` from logquery.js's compile.
+    // Newest (and before a rowid): newest first. Since: what was added or changed after a point in
     // (updated_at, rowid) order, oldest first, on the updated_at index. Every insert and every move sets
     // updated_at, so a follower going from point to point misses nothing, however many change at once
     // (rowids alone can't be the cursor: SQLite reuses one once the highest row is deleted)
-    logNewest: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, COALESCE(text, body) AS body, sent_at, updated_at, state, last_error FROM messages
-      WHERE role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
-      ORDER BY rowid DESC LIMIT ?`),
-    logSince: db.prepare(`SELECT rowid AS seq, id, role, from_addr, to_addr, COALESCE(text, body) AS body, sent_at, updated_at, state, last_error FROM messages
-      WHERE (updated_at > ? OR (updated_at = ? AND rowid > ?))
-        AND role IN ('outbox','inbox') AND (? = '' OR instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0)
-      ORDER BY updated_at, rowid LIMIT ?`),
+    /** @param {{ where?: string, params?: (string | number)[], since?: { t: number, r: number }, before?: number, limit: number }} o */
+    log: ({ where = '1', params = [], since, before, limit }) => {
+      const cols = `rowid AS seq, id, role, from_addr, to_addr, COALESCE(text, body) AS body, sent_at, updated_at, state, last_error`
+      const sql = since
+        ? `SELECT ${cols} FROM messages WHERE (updated_at > ? OR (updated_at = ? AND rowid > ?)) AND role IN ('outbox','inbox') AND (${where}) ORDER BY updated_at, rowid LIMIT ?`
+        : `SELECT ${cols} FROM messages WHERE ${before ? 'rowid < ? AND ' : ''}role IN ('outbox','inbox') AND (${where}) ORDER BY rowid DESC LIMIT ?`
+      const args = since ? [since.t, since.t, since.r, ...params, limit] : [...(before ? [before] : []), ...params, limit]
+      return /** @type {any[]} */ (prepared(sql).all(...args))
+    },
+    // who sent and was sent what since a time, for natter watch's activity strip
+    activity: db.prepare(`SELECT from_addr, to_addr, sent_at FROM messages WHERE role IN ('outbox','inbox') AND sent_at >= ? ORDER BY sent_at DESC LIMIT 20000`),
     waiting: db.prepare(`SELECT count(*) n FROM messages WHERE to_host=? AND to_name=? AND state IN ('pending','queued')`),
     // pages in use: what's been freed is used again before the file grows
     stored: db.prepare(`SELECT (p.page_count - f.freelist_count) * s.page_size n FROM pragma_page_count p, pragma_freelist_count f, pragma_page_size s`),

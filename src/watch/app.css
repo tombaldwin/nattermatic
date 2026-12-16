@@ -20,6 +20,7 @@
     --ok: var(--nm-mint); --wait: var(--nm-mustard); --bad: #F08A6E; --chip-s: 45%; --chip-l: 28%; --chip-t: 88%; }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(--sans); }
 
 /* ---- the top bar: the robot head, the wordmark, this machine, and whether it's live ---- */
@@ -91,6 +92,66 @@ body.over .side { display: none; }
 .broken img { width: 100%; max-width: 380px; height: auto; }
 .broken p { font-size: 18px; font-weight: 600; margin: 8px 0 0; }
 .foot { padding: 12px 28px; color: var(--muted); font-size: 12.5px; letter-spacing: .04em; border-top: 2px solid var(--line); background: var(--side); }
+
+/* ---- the filters: search, machine, state, notifications, keys; muted agents under them ---- */
+.filters { position: sticky; top: var(--top, 60px); z-index: 1; background: var(--bg); padding: 4px 0 10px; margin: -4px 0 6px; max-width: 980px; }
+.searchrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.search { flex: 1 1 260px; min-width: 0; font: 14px var(--mono); padding: 8px 12px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.search:focus, .machine-pick:focus, .states button:focus-visible, .iconbtn:focus-visible { outline: 3px solid var(--nm-mustard); outline-offset: 1px; }
+.machine-pick { font: 14px var(--sans); padding: 7px 8px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); max-width: 220px; }
+.states { display: inline-flex; border: 2px solid var(--edge); border-radius: 8px; overflow: hidden; }
+.states button { font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; padding: 8px 11px; border: 0; background: var(--panel); color: var(--ink); cursor: pointer; }
+.states button + button { border-left: 2px solid var(--edge); }
+.states button.on { background: var(--nm-ink); color: var(--nm-paper); }
+@media (prefers-color-scheme: dark) { .states button.on { background: var(--nm-mustard); color: var(--nm-ink); } }
+.iconbtn { font: 600 14px var(--sans); width: 38px; height: 38px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.pop { margin-top: 8px; padding: 10px 14px; background: var(--panel); border: 2px solid var(--edge); border-radius: 10px; box-shadow: 4px 4px 0 var(--shadow); font-size: 14px; }
+.pop label { display: block; padding: 3px 0; }
+.pop p { margin: 6px 0 0; }
+.help dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 0; }
+.help dt { font-family: var(--mono); font-weight: 600; }
+.help dd { margin: 0; }
+.help code, .pop code { font-family: var(--mono); font-size: 12.5px; }
+.searcherr { margin-top: 6px; color: var(--bad); font-size: 13.5px; }
+.muted { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.chipx { font: 12.5px var(--mono); padding: 1px 9px; border-radius: 999px; border: 1.5px dashed var(--muted); background: transparent; color: var(--muted); cursor: pointer; }
+.chipx:hover { color: var(--ink); border-color: var(--ink); }
+button.agent { cursor: pointer; }
+button.agent:hover { filter: brightness(.95); text-decoration: underline; }
+.mname { background: none; border: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.mname:hover { text-decoration: underline; }
+
+/* ---- the feed's extras: earlier, folded text, details, the cursor, lease lines, new ones ---- */
+.earlier, .more, .act { font: 600 12.5px var(--sans); letter-spacing: .04em; padding: 5px 12px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.earlier { display: block; margin: 0 0 14px; }
+.earlier:disabled { opacity: .5; cursor: progress; }
+.body.folded { max-height: 15.5em; overflow: hidden; -webkit-mask-image: linear-gradient(180deg, #000 70%, transparent); mask-image: linear-gradient(180deg, #000 70%, transparent); }
+.more { margin-top: 6px; }
+.msg { cursor: pointer; }
+.msg.cursor, .event.cursor { outline: 3px solid var(--nm-mustard); outline-offset: 2px; }
+.details { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13.5px; cursor: auto; }
+.details dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0 0 10px; }
+.details dt { color: var(--muted); }
+.details dd { margin: 0; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.event { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; max-width: 980px; padding: 2px 16px; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.event .evicon { color: var(--nm-petrol); }
+@media (prefers-color-scheme: dark) { .event .evicon { color: var(--nm-mustard); } }
+.event.bad .evicon { color: var(--bad); }
+.event .evtext { flex: 1; overflow-wrap: anywhere; }
+.event .details { flex-basis: 100%; }
+.newpill { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 3; font: 600 13px var(--sans); letter-spacing: .06em;
+  padding: 8px 16px; border-radius: 999px; border: 2px solid var(--nm-ink); background: var(--nm-red); color: #fff; box-shadow: 3px 3px 0 var(--nm-ink); cursor: pointer; }
+
+/* ---- the activity strip ---- */
+.h2note { font-weight: 400; letter-spacing: .04em; text-transform: none; color: var(--muted); margin-left: 6px; }
+.act-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.act-row .agent { flex: 0 1 auto; min-width: 0; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-row .count { margin-left: auto; font: 12px var(--mono); color: var(--muted); }
+.spark { width: 90px; height: 18px; flex: none; }
+.sparea { fill: var(--nm-mint); opacity: .35; }
+.spline { fill: none; stroke: var(--nm-petrol); stroke-width: 1.5; }
+@media (prefers-color-scheme: dark) { .spline { stroke: var(--nm-mint); } }
 
 @media (max-width: 860px) {
   .layout { grid-template-columns: minmax(0, 1fr); }

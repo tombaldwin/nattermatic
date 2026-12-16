@@ -83,7 +83,7 @@ export async function runLog(fetchLog, { match = '', limit = 50, follow = false,
   let { next, messages } = await fetchLog(`?limit=${limit}${w}`)
   /** what was last shown of each message: its state in words @type {Map<string, string>} */
   const seen = new Map()
-  if (!messages.length) print(match ? `No messages to or from "${match}" here.` : 'No messages here yet.')
+  if (!messages.length) print(match ? `No messages here match "${match}".` : 'No messages here yet.')
   for (const r of messages) { show(r); seen.set(r.id, stateText(r)) }
   let down = false
   while (follow && !signal?.aborted) {

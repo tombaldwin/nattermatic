@@ -50,6 +50,14 @@ await run(async () => {
     const lines = cli('a', 'log', '--json', '--with', 'bob@b').split('\n').map(l => JSON.parse(l))
     assert.ok(lines.some(m => m.body === 'hello bob' && m.state === 'forwarded' && m.to === 'bob@b.test'))
     assert.match(cli('c', 'log'), /No messages here yet/)
+    // the search, run by the node
+    assert.match(cli('a', 'log', '--with', 'to:bob is:sent'), /hello bob/)
+    assert.match(cli('a', 'log', '--with', 'to:bob -is:sent'), /No messages here match/)
+    assert.match(cli('a', 'log', '--with', 'on:b agent:bob'), /hello bob/)
+    assert.match(cliFails('a', 'log', '--with', 'is:lost'), /is:lost isn't something to search for/)
+    const act = await localOf('a').req('GET', '/local/activity', undefined, '?minutes=5')
+    assert.equal(act.minutes, 5)
+    assert.ok(act.agents['bob@b.test']?.reduce((x, y) => x + y, 0) >= 1, JSON.stringify(act))
   })
 
   await step('natter watch serves its page, and the log through it, to the link it prints only', async () => {
