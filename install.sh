@@ -16,7 +16,7 @@ done
 # The release this installer installs: the app, the npm package and Node.js below are all pinned to
 # it, so the installer from a release's tag installs exactly that release. Bumped with the version
 # (docs/releasing.md; test/unit/manifests.test.js checks it).
-RELEASE=0.6.0
+RELEASE=0.6.1
 PKG="${NATTERMATIC_PKG:-nattermatic@$RELEASE}"
 NATTERMATIC_ORIG_PATH="$PATH"; export NATTERMATIC_ORIG_PATH
 TMP=$(mktemp -d)
@@ -134,8 +134,12 @@ install_app() {
   mkdir -p "$TMP/app"
   ditto -x -k "$TMP/app.zip" "$TMP/app" || { echo "nattermatic: the app archive is damaged — aborting"; exit 1; }
   A="$TMP/app/nattermatic.app"
-  # the requirement checks the certificate Apple issued: the team a signature merely states can be anything
-  codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$A" 2>/dev/null ||
+  # the requirement checks the certificate Apple issued (the team a signature merely states can be
+  # anything), and that it's a Developer ID Application certificate: any other Apple certificate for
+  # the team (Apple Development, which Xcode makes for whoever can sign in to the team's Apple ID)
+  # doesn't count. The app's own designated requirement, as codesign -d -r- shows it.
+  REQ="identifier \"io.github.tombaldwin.nattermatic\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$TEAM\""
+  codesign --verify --strict --deep -R="$REQ" "$A" 2>/dev/null ||
     { echo "nattermatic: the app isn't validly signed by nattermatic's team ($TEAM) — aborting"; exit 1; }
   mkdir -p "$APPS"
   # beside the old app first, then swapped by renaming: whatever fails, a whole app is left in place.

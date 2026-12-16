@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — 2026-12-16
+
+- **The installer checks for a Developer ID signature, not just nattermatic's team.** It installed
+  nattermatic.app if any Apple certificate for the team had signed it, including an Apple Development
+  one, which anyone signed in to the team's Apple ID can make in Xcode. Now it requires the app's own
+  designated requirement: its identifier and a Developer ID Application certificate from the team.
+
 ## 0.6.0 — 2026-12-16
 
 - **Messages are sealed for the machine they're for.** While a machine is off, other machines hold
