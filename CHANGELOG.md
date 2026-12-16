@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-16
 
 - **Messages are sealed for the machine they're for.** While a machine is off, other machines hold
   copies of its mail; until now they could read them. Now a message for another machine is sealed to
@@ -14,6 +14,7 @@
   bytes (it was 64 KB), so that sealed it still fits what every version accepts. A message can't
   start with U+0001 (the sealed marker): one that does has it replaced.
 - e2e: `lease run`'s step no longer depends on how fast the machine is.
+- Dependencies: cross-spawn 7.1.2 (fixes command and argument injection on Windows).
 
 ## 0.5.0 — 2026-12-09
 
