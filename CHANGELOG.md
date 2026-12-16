@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2026-12-16
 
 - **Searching messages.** `natter log --with` and `natter watch` take the same search, run by the
   node over everything it keeps: words in an address or the text; `from:`, `to:` and `agent:` an
