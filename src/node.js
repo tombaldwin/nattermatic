@@ -24,6 +24,7 @@ import { renameOldDb } from './legacy.js'
 import { httpErr } from './errors.js'
 import { leaseApi } from './lease-api.js'
 import { createSessions } from './sessions.js'
+import { createAutoUpgrade } from './autoupgrade.js'
 import { createInvites } from './invites.js'
 import { createPeers } from './peers.js'
 import { createMessages } from './messages.js'
@@ -202,9 +203,17 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
   }
 
   // ---------- peers (see peers.js) ----------
+  // ---------- automatic upgrades (see autoupgrade.js): started here, never decided here ----------
+  const autoUp = createAutoUpgrade({
+    dir: cfg.dir, log,
+    rank: h => roster.byHost.get(h)?.rank ?? null,
+    myRank: () => roster.members.get(me.fp)?.rank ?? null,
+  })
+  autoUp.tidy()
+
   const peers = createPeers({
     cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, mergeRoster,
-    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias,
+    removedHost: h => removedHost(h), kick: () => kick(), adoptSelfAlias, onVersion: autoUp.heard,
   })
   const { call, identify, resolveName, probe, notePeer, shareablePeers, hello, helloAll, knownPeers, nameOf, notMember, contested } = peers
 
@@ -590,6 +599,11 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
         setImmediate(peers.tellAll)
         return reply(res, 200, { members: list, offline, before, ...rosterStatus() })
       }
+      case 'POST /local/hello': {             // natter upgrade --network: everyone hears this machine's version now
+        const others = knownPeers()
+        await peers.freshRound()
+        return reply(res, 200, { members: others.length })
+      }
       case 'POST /local/shutdown':
         reply(res, 200, { ok: true })
         return setTimeout(() => shutdown(), 50)
@@ -618,6 +632,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
     setInterval(flush, 5000),
     setInterval(gc, 3600_000),
     setInterval(rotate, 60_000),   // an expired invite's key stops being presented
+    setInterval(autoUp.tick, 3600_000 * (0.9 + 0.2 * Math.random())),   // once a night, if it's on
     // each on its own: a slow machine must not stack up passes of either, nor hold up the other
     setInterval(() => leasePass('sweep', () => leases.sweep()), leaseEvery),
     setInterval(() => leasePass('renewal', () => leases.renewActive((auth, body) => askAuthority(auth, body))), leaseEvery),

@@ -144,6 +144,8 @@ export interface ConfigFile {
   maxStoreMB?: number
   /** how far a woken agent goes on a peer's message: `natter autonomy` */
   autonomy?: 'act' | 'reply' | 'ask'
+  /** whether this machine upgrades itself: `natter auto-upgrade` */
+  autoUpgrade?: 'off' | 'notify' | 'on'
 }
 
 /** A message pushed to a session over the local stream. */

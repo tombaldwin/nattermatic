@@ -101,15 +101,34 @@ if someone else is logged in, it isn't opened for you; open it yourself.
   --no-open    print the link without opening a browser`,
   },
   {
-    name: 'upgrade', args: '[--check] [--force]', summary: 'upgrade nattermatic on this machine to the latest release',
-    help: `Runs the installer from nattermatic.com, as the install line does
-(curl -fsSL https://nattermatic.com/install.sh | sh): it keeps the network, settings and messages,
-and checks what it installs. The release comes from nattermatic.com, whatever version other machines
-say they run. Other machines are upgraded on each of them. It runs a script it downloads, so an
-agent runs it only once you agree.
+    name: 'upgrade', args: '[--check] [--force] [--network] [--undo]', summary: 'upgrade nattermatic on this machine to the latest release',
+    help: `Upgrades this machine to the latest release, keeping the network, settings and messages.
+With the Mac app: it downloads GitHub's latest release (nattermatic.com must name the same one) and
+installs it only if Apple's signature says it's nattermatic's, notarized, and the version asked for,
+newer than this one. If the new node doesn't stay up, the previous app, and the messages as they
+were just before, are put back.
+Elsewhere: it runs the installer from nattermatic.com, as the install line does
+(curl -fsSL https://nattermatic.com/install.sh | sh). Whatever version other machines say they run,
+the release comes from there. Other machines are upgraded on each of them: by you, their agent with
+your agreement, or themselves (natter auto-upgrade).
 
-  --check   only say whether there's a newer release
-  --force   run the installer even if this machine is up to date`,
+  --check     only say whether there's a newer release
+  --force     install the latest release even if this machine has it already
+  --network   then say hello to every machine, so they hear this one's version at once (those
+              with auto-upgrade on check for it)
+  --undo      put back the app, and the messages, from before the last upgrade (the Mac app;
+              after its first hour, with --force: messages since then are lost)`,
+  },
+  {
+    name: 'auto-upgrade', args: '[off | notify | on]', summary: 'choose whether this machine upgrades itself',
+    help: `  notify  sessions are told when a newer release is out (the default)
+  on      this machine upgrades itself (the Mac app): to a release that has been the latest,
+          unchanged, for 24 hours, at night (02:00-05:00), never across a protocol change. Sooner
+          when a machine that joined the network before this one runs it already: then at once,
+          if no session is connected
+  off     not even told
+Turning it on needs a terminal: run it yourself, not through an agent. Other machines can't change
+it, and can never say what is installed: that's checked here, against Apple's signature.`,
   },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },

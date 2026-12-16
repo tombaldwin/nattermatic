@@ -31,9 +31,10 @@ export const HELLO_CONCURRENCY = 2     // offline .local names tie up a DNS (lib
  *   adoptSelfAlias: (name: string) => boolean,
  *   mergeRoster: (records: unknown, from?: string) => boolean,
  *   kick: () => void,
- * }} o kick: start the forwarding loop (a machine became reachable)
+ *   onVersion?: (host: string, version: string) => void,
+ * }} o kick: start the forwarding loop (a machine became reachable); onVersion: a member's own hello said its version
  */
-export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick }) {
+export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, isSelf, member, removedHost, adoptSelfAlias, mergeRoster, kick, onVersion = () => {} }) {
   const addrOf = (/** @type {string} */ host) => cfg.routes[host] || peerRow(host)?.addr || `${host}:${cfg.port}`
   const helloBody = () => ({ peers: shareablePeers(), records: roster.records, version: VERSION, seal: 1 })
   const knownPeers = () => [...roster.members.values()].filter(m => m.fp !== me.fp).map(m => m.host)
@@ -75,6 +76,7 @@ export function createPeers({ cfg, me, roster, q, peerRow, allPeers, now, log, i
     }
     const s = seal === 1 ? 1 : 0
     if (p?.version !== v || p?.seal !== s) q.setVersion.run(host, now(), v, s)
+    onVersion(host, v)
   }
 
   /**

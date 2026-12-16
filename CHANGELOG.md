@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Upgrades are checked on the machine, and machines can upgrade themselves.** On the Mac app,
+  `natter upgrade` no longer runs a downloaded script. It installs GitHub's latest release (which
+  nattermatic.com's installer must name too) only if Apple's signature says it's nattermatic's
+  Developer ID app, notarized, and the version asked for, newer than this one and than any release
+  seen as the latest here: checked against values built into the running app, never fetched. The new
+  app is checked where it will run, then swapped in; if its node doesn't come up and stay up, the
+  previous app and a copy of the store from just before are put back (`natter upgrade --undo` does
+  that by hand; after the first hour, only with `--force`, since messages since would be lost). A
+  crash part way is put right at the next start, or by `natter upgrade --undo`. npm installs still
+  run the installer.
+- **`natter auto-upgrade on`** (the Mac app): the machine upgrades itself to a release that has been
+  the latest, unchanged, for 24 hours (counted from when it first saw that file, which it keeps), at
+  night, never across a protocol change. Sooner when a machine that joined the network before it
+  runs that release already: then at once, while no session is connected. Any other machine's
+  newer version only makes it check. Turning it on needs a terminal, so an agent doesn't turn it on in passing (and agents are told never to change it). `notify` (the
+  default) tells sessions of a release; `off` doesn't. `natter upgrade --network` says hello to every
+  machine afterwards, so they hear this one's version at once. A session is told if an upgrade was
+  undone, and `natter doctor` shows the setting and the last upgrade.
+
 ## 0.6.1 — 2026-12-16
 
 - **The installer checks for a Developer ID signature, not just nattermatic's team.** It installed

@@ -13,8 +13,8 @@ const [first, ...rest] = process.argv.slice(2)
 const cmd = resolve(first)
 // Only these are flags; anything else (a message that happens to start with "--") is an argument,
 // and "--" ends the flags.
-const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'with', 'limit', 'port']
-const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check', 'follow', 'no-open']
+const VALUE_FLAGS = ['name', 'from', 'host', 'peer', 'join', 'pin', 'net', 'token', 'thread', 'codex', 'pids', 'cwd', 'note', 'minutes', 'max', 'as', 'with', 'limit', 'port', 'saw']
+const BOOL_FLAGS = ['yes', 'force', 'no-service', 'no-claude', 'no-codex', 'no-alias', 'new-network', 'poll', 'channel', 'on-demand', 'chosen', 'json', 'revoke', 'list', 'check', 'follow', 'no-open', 'network', 'undo', 'auto', 'hasten']
 /** @type {Record<string, any>} */
 const flags = {}
 /** @type {string[]} */
@@ -203,11 +203,49 @@ async function main() {
       return
     }
     case 'upgrade': {
-      if (pos.length) throw new Error('usage: natter upgrade [--check] [--force]')
+      if (pos.length) throw new Error('usage: natter upgrade [--check] [--force] [--network] [--undo]')
       const { upgrade } = await import('../src/upgrade.js')
-      let dir
-      try { dir = loadConfig().dir } catch {}            // set up or not, it upgrades; where to note the latest release
-      process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force, dir })
+      const { appBundle } = await import('../src/self.js')
+      let cfg
+      try { cfg = loadConfig() } catch {}            // set up or not, it upgrades; where to note the latest release
+      const app = appBundle()
+      // the Mac app, set up: installed from GitHub's release and checked here, no script run
+      if (app && cfg) {
+        const path = await import('node:path')
+        const { appUpgrade, undoLast, realDeps } = await import('../src/appupgrade.js')
+        const deps = await realDeps()
+        if (flags.undo) {
+          const j = await undoLast(cfg.dir, deps, { force: !!flags.force })
+          return console.log(`Put ${j.from} back (and the messages as they were before the upgrade to ${j.to}).`)
+        }
+        process.exitCode = await appUpgrade({ app, dir: cfg.dir, db: path.join(cfg.dir, 'nattermatic.db'), running: VERSION, auto: !!flags.auto, force: !!flags.force, check: !!flags.check, hasten: !!flags.hasten, saw: flags.saw, deps })
+      } else {
+        if (flags.undo) throw new Error('natter upgrade --undo is for the Mac app')
+        process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force, dir: cfg?.dir })
+      }
+      if (flags.network && !process.exitCode && cfg) {
+        const { Local } = await import('../src/local.js')
+        const r = await new Local(loadConfig()).req('POST', '/local/hello', undefined, '', 30_000)
+        console.log(`Said hello to the ${r.members} other machine(s): those with auto-upgrade on check for the latest release.`)
+      }
+      return
+    }
+    case 'auto-upgrade': {
+      const { AUTO_UPGRADE, autoUpgradeMode, readConfigFile, writeConfig } = await import('../src/config.js')
+      const want = pos[0]?.trim().toLowerCase()
+      if (pos.length > 1 || (want && !AUTO_UPGRADE.includes(/** @type {any} */ (want)))) throw new Error(`usage: natter auto-upgrade [${AUTO_UPGRADE.join(' | ')}]`)
+      // installing code with no one watching is the user's own choice. Agents run commands without a
+      // terminal, so this stops one turning it on in passing; one set on it could get round it (it runs
+      // as the user), which is why agents are told never to change it
+      if (want === 'on' && !process.stdin.isTTY) throw new Error('turning auto-upgrade on needs a terminal: run  natter auto-upgrade on  yourself')
+      loadConfig()
+      readConfigFile()
+      if (want) writeConfig({ autoUpgrade: /** @type {any} */ (want) })
+      const m = autoUpgradeMode()
+      const { appBundle } = await import('../src/self.js')
+      console.log(`${want ? 'Now' : 'Currently'} ${m}: ${m === 'on' ? 'this machine upgrades itself to a release that has been out, unchanged, for 24 hours, at night' : m === 'notify' ? 'sessions are told when a newer release is out' : 'nothing is said about new releases'}.`)
+      if (m === 'on' && !appBundle()) console.log('This install isn\'t the Mac app, so it can\'t upgrade itself: sessions are told of new releases instead.')
+      if (!want) console.log(`Change it with: natter auto-upgrade ${AUTO_UPGRADE.join(' | ')}`)
       return
     }
     case 'who': {

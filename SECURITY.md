@@ -255,6 +255,21 @@ the same membership from the same records.
   the sender's node, and any member holding a copy, look up that name and try to connect to it, until
   the message expires. Nothing of the message is sent before the far end proves it's a member, but the
   lookup and connection attempt come from your machine's address.
+- **Upgrades trust Apple's signature, not the network.** No machine can make another install
+  anything: what a peer says is at most a reason to ask GitHub. On the Mac app, `natter upgrade` and
+  automatic upgrades install only GitHub's latest release, when nattermatic.com names the same one,
+  and only an app carrying nattermatic's Developer ID signature (the app's designated requirement,
+  built into the running app) that Gatekeeper accepts as notarized and that says it's that version,
+  newer than this one and than any release seen as the latest here. Automatic upgrades (off unless
+  turned on, in a terminal) wait 24 hours after first seeing a release's file, and start again if
+  it's replaced, unless a machine that joined before this one (which could remove it anyway) runs it.
+  Whoever holds both the Developer ID key and the GitHub account can ship to machines that upgrade
+  themselves, after that wait. Apps fetched by nattermatic aren't quarantined, so Gatekeeper never
+  checks them itself: nattermatic's own check is the only one. A revoked certificate is noticed only
+  online. A process running as you can still tamper with an upgrade on its own machine, and can turn
+  automatic upgrades on: the terminal check stops an agent doing it in passing, not one set on it
+  (agents are told never to change it). Undoing an upgrade puts back the app and the store; settings
+  the new version changed stay.
 - **Joining runs code from the machine that invited you.** The install line fetches the installer
   and the npm package from the inviting machine (the pinned key proves it's that machine, not that it
   can be trusted). The macOS app is checked against Polymorphism's Apple signature as well. Only run

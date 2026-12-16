@@ -53,6 +53,22 @@ async function whileHeld(fn) {
 }
 
 /**
+ * Run `fn` with this machine's node stopped, and kept stopped: the service unloaded (so it isn't
+ * restarted) and sessions kept from starting one. The service is loaded again by the setup that
+ * follows (natter upgrade puts the previous app back this way, then runs its setup).
+ * @param {() => Promise<void>} fn
+ */
+export async function holdNode(fn) {
+  await whileHeld(async () => {
+    const { label: LABEL, unit: UNIT } = serviceNames()
+    if (process.platform === 'darwin') spawnSync('launchctl', ['bootout', `gui/${uid()}/${LABEL}`], { stdio: 'ignore' })
+    else if (process.platform === 'linux') spawnSync('systemctl', ['--user', 'stop', UNIT], { stdio: 'ignore' })
+    await stopRunningNode([])
+    await fn()
+  })
+}
+
+/**
  * @param {{ host?: string, peers?: string[], noService?: boolean, noClaude?: boolean, noCodex?: boolean, noAlias?: boolean, newNetwork?: boolean,
  *           join?: string, pin?: string, net?: string, token?: string }} opts
  */

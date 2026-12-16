@@ -1,6 +1,36 @@
 # Trusted upgrades
 
-Status: design, revised after a review by Fable (its changes are folded in). Not built. Target 0.7.0.
+Status: built for 0.7.0 (src/appupgrade.js, src/autoupgrade.js), after a review by Fable of the
+first draft (its changes are folded in). Where the build differs from the text below:
+
+- The setting is its own command, `natter auto-upgrade`, like `natter autonomy`.
+- The upgrade doesn't run in the node's stand-in. Both kinds run the same code, `natter upgrade`:
+  by hand from a terminal, and automatically as `natter upgrade --auto`, which the node starts as a
+  process of its own (its own session, so it outlives launchd stopping the node, checked by hand on
+  macOS). So the path that upgrades unattended is the one people run by hand.
+- A hand upgrade watches the new node for 20 s, not 10 minutes; an automatic one, 10 minutes.
+- No `If-None-Match`: a machine asks GitHub at most about once an hour.
+- After a review by Fable of the code:
+  - The terminal check for `auto-upgrade on` stops an agent turning it on in passing, not one set on
+    it (it runs as the user: a pseudo-terminal, or editing config.json, gets round it). What keeps
+    agents off it is their instructions. Docs say so.
+  - The two renames run back to back; a crash in the instant between them leaves no app, so no node
+    starts to put it right: the install line does. A crash after both, before the new app's setup, is
+    noticed by the new node, which says to run `natter setup`. Undoing is journalled too
+    (`undoing`): the node puts the app back, `natter upgrade --undo` finishes the store and setup.
+  - `--undo` once the new version has been up for an hour needs `--force`: the store copy is from
+    before, so messages since would be lost.
+  - The new node may miss five health checks running (about 10 s), not two, before it counts as
+    down; a check that fails in itself counts as not staying up, and is undone.
+  - A release across a protocol change is noted (`by_hand` in latest.json) and not unpacked again
+    each night.
+  - A failed version is tried again by plain `natter upgrade` (no `--force` needed); `--force` is
+    only for reinstalling the same version.
+  - `natter setup` prints no hint about auto-upgrade yet.
+  - The e2e cases under Tests below aren't built: the unit tests cover them with stand-ins for
+    GitHub, codesign, spctl and the node, and a real upgrade and undo (0.6.0 → 0.6.1, from GitHub)
+    was run by hand in a sandbox. The real-codesign check is `install-signature.test.js` (install.sh's
+    requirement, which the unit tests check is the same string).
 
 ## The problem
 

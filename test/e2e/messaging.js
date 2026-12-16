@@ -77,6 +77,17 @@ await run(async () => {
     } finally { w.kill() }
   })
 
+  await step('auto-upgrade is the user\'s own setting: notify by default, never turned on without a terminal; --network\'s hello reaches every machine', async () => {
+    assert.match(cli('a', 'auto-upgrade'), /Currently notify/)
+    assert.match(cliFails('a', 'auto-upgrade', 'on'), /needs a terminal/)
+    assert.match(cli('a', 'auto-upgrade', 'off'), /Now off/)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, 'a', 'config.json'), 'utf8')).autoUpgrade, 'off')
+    assert.match(cli('a', 'auto-upgrade', 'notify'), /Now notify/)
+    const r = await localOf('a').req('POST', '/local/hello')
+    assert.equal(r.members, NET.members.size - 1)
+    assert.match(spawnSync(EXE, [...PRE, 'doctor'], { env: envFor('a'), encoding: 'utf8' }).stdout, /auto-upgrade: notify/)
+  })
+
   await step('peers lists remote sessions', async () => {
     const txt = await bob.call('peers')
     assert.match(txt, /You are bob@b\.test/)

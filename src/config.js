@@ -297,6 +297,19 @@ export function autonomyRule(n = 1, level = autonomy()) {
   return level === 'act' ? r : `${r}. Lease notices from leases@ on your own machine come from nattermatic, not another agent: handle those as usual`
 }
 
+/**
+ * Whether this machine upgrades itself (`natter auto-upgrade`): 'on', 'notify' (the default: sessions
+ * are told a release is out) or 'off'. A config that can't be read, or a value that isn't one of
+ * these, is 'notify': a mistake mustn't turn upgrades on.
+ */
+export const AUTO_UPGRADE = /** @type {const} */ (['off', 'notify', 'on'])
+/** @returns {typeof AUTO_UPGRADE[number]} */
+export function autoUpgradeMode() {
+  let v
+  try { v = readConfigFile()?.autoUpgrade } catch { return 'notify' }
+  return AUTO_UPGRADE.includes(/** @type {any} */ (v)) ? /** @type {typeof AUTO_UPGRADE[number]} */ (v) : 'notify'
+}
+
 /** Merge `obj` into config.json. @param {import('./types.js').ConfigFile} obj */
 export function writeConfig(obj) {
   ensureHomeDir()

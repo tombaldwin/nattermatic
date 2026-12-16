@@ -7,7 +7,7 @@
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { cmpVersion } from './config.js'
+import { cmpVersion, autoUpgradeMode } from './config.js'
 
 export const INSTALLER = 'https://nattermatic.com/install.sh'
 export const INSTALL_LINE = `curl -fsSL ${INSTALLER} | sh`
@@ -67,12 +67,19 @@ export async function upgrade({ version, check = false, force = false, print = c
 // of: in latest.json in the node's folder. Asked for at most once a day, and only when another
 // machine says it runs something newer, or when someone runs natter upgrade.
 const DAY = 86400_000
-/** @param {string} dir @returns {{ release?: string, checked_at?: number, told?: string }} */
+/**
+ * What's noted about releases: the latest (and when it was asked for), the one sessions were told of,
+ * and, for upgrades of the app (appupgrade.js), the highest release seen as the latest, when this one
+ * was first seen, one that was undone, and the last upgrade's result.
+ * @typedef {{ release?: string, checked_at?: number, told?: string, highest?: string, failed?: string, by_hand?: string, auto_at?: number,
+ *   seen?: import('./appupgrade.js').Seen, last?: { at: number, from: string, to: string, result: 'upgraded' | 'undone', why?: string, told?: boolean } }} Latest
+ */
+/** @param {string} dir @returns {Latest} */
 export function readLatest(dir) {
   try { const v = JSON.parse(fs.readFileSync(path.join(dir, 'latest.json'), 'utf8')); return v && typeof v === 'object' ? v : {} } catch { return {} }
 }
-/** @param {string} dir @param {{ release?: string, checked_at?: number, told?: string }} v */
-function writeLatest(dir, v) {
+/** @param {string} dir @param {Latest} v */
+export function writeLatest(dir, v) {
   try { fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(v) + '\n', { mode: 0o600 }) } catch {}
 }
 /** @param {string} dir @param {string} release @param {number} [at] */
@@ -95,13 +102,20 @@ export function peerNewer(version, status) {
  * What a session is told when it starts, if nattermatic.com has a newer release than this machine
  * runs and no session here has been told of it yet; '' if not. When another member says it runs
  * something newer and the latest release wasn't checked in the last day, checks it meanwhile (for the
- * next session: this one isn't kept waiting).
+ * next session: this one isn't kept waiting). Nothing when natter auto-upgrade is off, except that an
+ * upgrade was undone (said once).
  * @param {string} dir @param {string} version @param {any} status the node's /local/status
- * @param {{ now?: number, fetch?: () => Promise<string> }} [o]
+ * @param {{ now?: number, fetch?: () => Promise<string>, mode?: string }} [o]
  * @returns {{ note: string, checking: Promise<void> | null }}
  */
-export function sessionNote(dir, version, status, { now = Date.now(), fetch = () => fetchInstaller(15) } = {}) {
+export function sessionNote(dir, version, status, { now = Date.now(), fetch = () => fetchInstaller(15), mode = autoUpgradeMode() } = {}) {
   const l = readLatest(dir)
+  // an upgrade that was undone: said once, whatever the setting
+  if (l.last?.result === 'undone' && !l.last.told) {
+    writeLatest(dir, { ...l, last: { ...l.last, told: true } })
+    return { note: ` nattermatic tried to upgrade this machine to ${l.last.to}, and put ${l.last.from} back: the new node ${l.last.why ?? 'didn\'t stay up'}. Tell your user (natter doctor and ~/.nattermatic/upgrade.log say more).`, checking: null }
+  }
+  if (mode === 'off') return { note: '', checking: null }
   const checking = peerNewer(version, status) && !(now - Number(l.checked_at || 0) < DAY)
     ? fetch().then(script => { const r = releaseOf(script); if (r && script.startsWith('#!')) saveLatest(dir, r, now) }, () => {})
     : null

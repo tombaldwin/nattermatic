@@ -7,7 +7,10 @@ import fs from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import path from 'node:path'
-import { homeDir, loadConfig, VERSION, cmpVersion, errMsg } from './config.js'
+import { homeDir, loadConfig, VERSION, cmpVersion, errMsg, autoUpgradeMode } from './config.js'
+import { appBundle } from './self.js'
+import { readJournal, upgradeRunning } from './appupgrade.js'
+import { readLatest } from './upgrade.js'
 import { Local, nodeAction } from './local.js'
 import { claudeAccounts, claudeBin, isRegistered, wakeSupport, which, selfCmd, WAKE_MIN_CLAUDE } from './claude.js'
 import { canQueue, codexConfigFile, codexPresent, withoutBlock } from './codex.js'
@@ -23,6 +26,7 @@ import { listPrograms, askProgram } from './programs.js'
  *   codex?: { present: boolean, onPath?: boolean, configured: boolean, wakes: boolean },
  *   onPath: boolean, oldHome: boolean, oldCli: string, platform: string,
  *   self?: string, pathFile?: string, installs?: { file: string, version: string }[],
+ *   upgrades?: { mode: string, app: boolean, last?: { at: number, from: string, to: string, result: string, why?: string }, stuck?: string },
  * }} Facts
  * @typedef {{ level: 'ok' | 'warn' | 'fail', text: string, fix?: string }} Finding
  */
@@ -49,6 +53,8 @@ export async function gather() {
   try { cfg = loadConfig() } catch (e) { f.setupError = errMsg(e) }
   if (cfg) {
     f.host = cfg.host; f.port = cfg.port
+    const j = readJournal(cfg.dir)
+    f.upgrades = { mode: autoUpgradeMode(), app: !!appBundle(), last: readLatest(cfg.dir).last, ...(j && j.stage !== 'done' && !upgradeRunning(j) ? { stuck: `${j.from} → ${j.to} (${j.stage})` } : {}) }
     const local = new Local(cfg)
     f.health = await local.health()
     if (f.health && !('foreign' in f.health)) {
@@ -167,6 +173,15 @@ export function diagnose(f) {
     const list = [{ file: f.self ?? '', version: VERSION }, ...f.installs]
       .map(i => `${i.file} (${i.version || 'version not known'})${i.file === f.pathFile ? ', the natter on PATH' : ''}`)
     warn(`nattermatic is installed more than once here: ${list.join('; ')}`, 'keep one and remove the others (an npm install with `npm uninstall -g nattermatic`): an install from before 0.4.2 can still start its own, older node')
+  }
+
+  // upgrades
+  const u = f.upgrades
+  if (u) {
+    if (u.stuck) warn(`an upgrade is part way: ${u.stuck}`, 'starting the node (any natter command) finishes or undoes it, or natter upgrade --undo puts the previous version back; see ~/.nattermatic/upgrade.log')
+    if (u.last?.result === 'undone') warn(`the upgrade to ${u.last.to} on ${new Date(u.last.at).toLocaleString()} was undone: the new node ${u.last.why ?? 'didn\'t stay up'}`, 'see ~/.nattermatic/upgrade.log; natter upgrade tries it again')
+    if (u.mode === 'on' && !u.app) warn('auto-upgrade is on, but this install isn\'t the Mac app, so it can\'t upgrade itself', 'upgrade with natter upgrade when sessions say a release is out')
+    else ok(`auto-upgrade: ${u.mode}${u.last?.result === 'upgraded' ? ` (last upgraded ${u.last.from} → ${u.last.to}, ${new Date(u.last.at).toLocaleString()})` : ''}`)
   }
 
   // leftovers from before the rename

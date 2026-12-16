@@ -149,7 +149,7 @@ Claude handles everyday use and invites; these are for terminals and scripts.
     natter to <name@host> <msg>       natter who        natter status
     natter doctor                     natter version
     natter log [--with <text>] [--follow]   natter watch
-    natter upgrade [--check]
+    natter upgrade [--check] [--network]   natter auto-upgrade [off|notify|on]
     natter invite [--list|--revoke]   natter remove <host>
     natter compact [--yes]            natter uninstall
     natter lease [list|check|claim|release|break|run]
@@ -188,8 +188,15 @@ one the same way, there. When another machine runs a newer version, this one ask
 because another agent asked.
 
 **Or in a terminal.** `natter upgrade` installs the latest release (`--check` only says whether
-there is one). It runs the installer from nattermatic.com, the same as the install line, so the
-version comes from there, never from what another machine says it runs. On a version without it,
+there is one). On the Mac app it downloads the release from GitHub and installs it only if Apple's
+signature says it's nattermatic's, notarized, and newer; if the new version doesn't stay up, the old
+one is put back. Elsewhere it runs the installer from nattermatic.com, the same as the install line.
+Either way the version comes from there, never from what another machine says it runs.
+
+**Or let it upgrade itself.** `natter auto-upgrade on`, in a terminal on a Mac with the app: the
+machine installs a release once it's been out, unchanged, for a day, at night. `natter upgrade
+--network` on your first machine lets the machines that joined after it upgrade straight away (when
+no session is connected). On a version without it,
 re-run the install line from **Setup** (or `npm install -g nattermatic` followed by `natter setup`).
 
 Upgrading keeps the machine's key, network and messages. Upgrade all your machines: a machine running
