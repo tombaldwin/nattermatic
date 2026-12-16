@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-16
 
 - **Upgrades are checked on the machine, and machines can upgrade themselves.** On the Mac app,
   `natter upgrade` no longer runs a downloaded script. It installs GitHub's latest release (which
