@@ -442,6 +442,30 @@ test('the node starts an automatic upgrade once a night, and on a newer version 
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
+test('a release whose 24 hours run out after that night\'s check is checked again that night, not the next', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-soak-'))
+  try {
+    const runs = /** @type {string[][]} */ ([])
+    const first = new Date(2026, 0, 2, 2, 47).getTime()
+    // the last night's check saw the release first at 02:47; tonight's comes at 02:43, minutes short
+    let now = new Date(2026, 0, 3, 2, 43).getTime()
+    writeLatest(dir, { auto_at: first, seen: { version: '9.9.9', sha256: 'a'.repeat(64), first_seen: first, asset_updated: 0 } })
+    const a = createAutoUpgrade({ dir, log: () => {}, now: () => now, start: args => runs.push(args), app: '/Applications/nattermatic.app', mode: () => 'on', rank: () => null, myRank: () => 1 })
+    a.tick()
+    assert.equal(runs.length, 1, 'the night\'s check')
+    now += 3600_000
+    a.tick()
+    assert.equal(runs.length, 2, 'its 24 hours ran out since: checked again')
+    now += 3600_000
+    a.tick()
+    assert.equal(runs.length, 2, 'and only the once')
+    writeLatest(dir, { auto_at: now, seen: { version: '9.9.9', sha256: 'a'.repeat(64), first_seen: now, asset_updated: 0 } })
+    now += 3600_000
+    a.tick()
+    assert.equal(runs.length, 2, 'not for one first seen tonight')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('natter auto-upgrade on needs a terminal: an agent can\'t turn it on', () => {
   const r = spawnSync(process.execPath, ['--no-warnings', new URL('../../bin/natter.js', import.meta.url).pathname, 'auto-upgrade', 'on'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NATTERMATIC_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'natter-au-')) } })
   assert.notEqual(r.status, 0)

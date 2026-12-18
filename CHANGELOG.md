@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Automatic upgrades no longer restart their 24-hour wait.** Sessions starting together could
+  read the node's notes on releases while another was writing them, take them for empty, and write
+  back only their own part, losing when this machine first saw a release. They're now written aside
+  and renamed into place.
+- **A release that becomes due during the night is installed that night.** The nightly check comes at
+  about the same time each night, so the night after a release was first seen it was often minutes
+  short of the 24 hours and waited a night more. Now the node checks again within the window once
+  they're up.
+
 ## 0.7.1 — 2026-12-16
 
 - **Searching messages.** `natter log --with` and `natter watch` take the same search, run by the

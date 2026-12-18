@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { releaseOf, upgrade, peerNewer, sessionNote } from '../../src/upgrade.js'
+import { spawn } from 'node:child_process'
+import { releaseOf, upgrade, peerNewer, sessionNote, readLatest, writeLatest } from '../../src/upgrade.js'
 
 const installer = (/** @type {string} */ v) => `#!/bin/sh\nset -eu\nRELEASE=${v}\necho installing\n`
 
@@ -69,5 +70,22 @@ test('a session is told of a newer release only once nattermatic.com confirms it
     // natter upgrade notes what it fetched
     await upgrade({ version: '0.4.9', check: true, print: () => {}, fetch: async () => installer('0.6.0'), dir })
     assert.match(sessionNote(dir, '0.4.9', { members: [] }, { fetch }).note, /0\.6\.0 is out/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('latest.json survives sessions reading and writing it at once: none sees it half written and loses what others put there', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nm-latest-'))
+  try {
+    const seen = { version: '9.9.9', sha256: 'a'.repeat(64), first_seen: 1, asset_updated: 2 }
+    writeLatest(dir, { seen })
+    const mod = new URL('../../src/upgrade.js', import.meta.url).href
+    const code = `const { readLatest, writeLatest } = await import(${JSON.stringify(mod)}); const id = process.argv[1]
+      for (let n = 0; n < 400; n++) writeLatest(${JSON.stringify(dir)}, { ...readLatest(${JSON.stringify(dir)}), ['k' + id]: n })`
+    await Promise.all([...Array(6).keys()].map(i => new Promise((ok, no) => {
+      const c = spawn(process.execPath, ['--input-type=module', '-e', code, String(i)], { stdio: 'inherit' })
+      c.on('exit', s => s === 0 ? ok(undefined) : no(new Error(`writer ${i} exited ${s}`)))
+    })))
+    assert.deepEqual(readLatest(dir).seen, seen)
+    assert.deepEqual(fs.readdirSync(dir), ['latest.json'])
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

@@ -12,7 +12,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { autoUpgradeMode, cmpVersion, VERSION } from './config.js'
 import { appBundle } from './self.js'
-import { inWindow, recover } from './appupgrade.js'
+import { inWindow, recover, SOAK_MS } from './appupgrade.js'
 import { readLatest, writeLatest } from './upgrade.js'
 
 const HOUR = 3600_000
@@ -47,11 +47,17 @@ export function createAutoUpgrade({ dir, rank, myRank, log, now = Date.now, star
   })
   const on = () => !!app && mode() === 'on'
 
-  /** Each hour: once a night, in the window. */
+  /**
+   * Each hour: once a night, in the window; and again that night if a release's 24 hours ran out
+   * since (the night it's first seen is the night it's checked, so the next night's check comes at
+   * about the same time, often minutes short of the 24 hours: without this it waits a night more).
+   */
   function tick() {
     if (!on() || !inWindow(new Date(now()))) return
     const st = readLatest(dir)
-    if (now() - Number(st.auto_at || 0) < NIGHTLY_EVERY) return
+    const last = Number(st.auto_at || 0)
+    const due = Number.isFinite(st.seen?.first_seen) ? Number(st.seen?.first_seen) + SOAK_MS : Infinity
+    if (now() - last < NIGHTLY_EVERY && !(last < due && due <= now())) return
     writeLatest(dir, { ...st, auto_at: now() })
     run([])
   }

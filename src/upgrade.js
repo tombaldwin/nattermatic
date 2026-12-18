@@ -78,9 +78,19 @@ const DAY = 86400_000
 export function readLatest(dir) {
   try { const v = JSON.parse(fs.readFileSync(path.join(dir, 'latest.json'), 'utf8')); return v && typeof v === 'object' ? v : {} } catch { return {} }
 }
-/** @param {string} dir @param {Latest} v */
+/**
+ * Written aside and renamed into place: sessions start in bursts and each may read and write this
+ * file, and one that read it half written would take it for empty and write back only its own field
+ * (losing, among the rest, when this machine first saw a release, so an automatic upgrade's 24-hour
+ * wait started again).
+ * @param {string} dir @param {Latest} v
+ */
 export function writeLatest(dir, v) {
-  try { fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(v) + '\n', { mode: 0o600 }) } catch {}
+  const file = path.join(dir, 'latest.json'), tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(v) + '\n', { mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch { try { fs.rmSync(tmp, { force: true }) } catch {} }
 }
 /** @param {string} dir @param {string} release @param {number} [at] */
 export function saveLatest(dir, release, at = Date.now()) { writeLatest(dir, { ...readLatest(dir), release, checked_at: at }) }
