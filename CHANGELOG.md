@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 — 2026-12-19
 
 - **`natter watch` scrolls like a terminal.** The page fits the window: the bar, the filters and the
   side panel stay put, and the messages scroll in a frame of their own with the newest at the
