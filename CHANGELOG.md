@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **`natter watch` scrolls like a terminal.** The page fits the window: the bar, the filters and the
+  side panel stay put, and the messages scroll in a frame of their own with the newest at the
+  bottom. Following the newest is a button (Following / Paused, or `f`): turned off, it's a scroll
+  lock, and the page stays where it is as messages come in. Scrolled back, a button takes you to the
+  latest, saying how many have come since; `End`, `PgUp` and `PgDn` work too.
+
 ## 0.7.2 — 2026-12-18
 
 - **Automatic upgrades no longer restart their 24-hour wait.** Sessions starting together could

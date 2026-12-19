@@ -3,7 +3,7 @@
 //
 // What it holds: the newest messages the search finds (the node searches its whole store), at most
 // KEEP of them while you're following the newest; Show earlier asks for older ones, a page at a time.
-// Scrolled up, it stops following, and says how many new ones there are instead.
+// Scrolled up (or with Follow off), it stops following, and says how many new ones there are instead.
 'use strict'
 
 const $ = id => document.getElementById(id)
@@ -26,6 +26,7 @@ let next = null, older = null, here = null, loadedAt = 0
 let gen = 0                     // a new search starts again; answers to an old one are dropped
 let unseen = 0                  // new while scrolled up
 let following = true            // at the newest: new ones scroll into view, and the oldest are let go
+let paused = false              // Follow turned off (scroll lock): new ones don't move the page, even at the bottom
 let cursor = null               // the message j/k is on
 const open = new Set()          // messages opened for their details
 const unfolded = new Set()      // long messages shown in full
@@ -135,7 +136,10 @@ function leaseLine(e) {
 function toggle(id) { open.has(id) ? open.delete(id) : open.add(id); cursor = id; renderFeed(new Set()) }
 
 // ---------- the feed ----------
-function nearBottom() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 120 }
+// the messages scroll in a frame of their own, under the filters
+const sc = $('scroller')
+function nearBottom() { return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 120 }
+function toBottom() { sc.scrollTop = sc.scrollHeight }
 
 function rowsInOrder() {
   // in the order they were sent (a message's place doesn't move when it's read later); lease claims
@@ -173,14 +177,19 @@ function renderFeed(fresh) {
   $('title').textContent = filtered() ? q : (f.muted.length ? `Everything but ${f.muted.length} muted` : 'Everything')
   $('earlier').hidden = older === null
   if (fresh.size) {
-    if (following) { unseen = 0; window.scrollTo({ top: document.body.scrollHeight }) } else unseen += fresh.size
+    if (following) { unseen = 0; toBottom() } else unseen += fresh.size
   }
   renderPill()
 }
+// scrolled back (or paused), a way back to the newest is always on screen
 function renderPill() {
   const p = $('newpill')
-  p.hidden = unseen === 0
-  p.textContent = `${unseen} new ↓`
+  p.hidden = following || (!unseen && nearBottom())
+  p.textContent = unseen ? `${unseen} new ↓` : 'Latest ↓'
+  const b = $('follow')
+  b.classList.toggle('on', following)
+  b.setAttribute('aria-pressed', String(following))
+  b.textContent = following ? 'Following' : (paused ? 'Paused' : 'Follow')
 }
 
 function renderThreads() {
@@ -427,7 +436,7 @@ async function pollLog() {
   trim()
   if (moved) renderAll(fresh)
   // a new search opens at its newest
-  if (first) { following = true; window.scrollTo({ top: document.body.scrollHeight }) }
+  if (first) { following = !paused; toBottom(); renderPill() }
   if (fresh.size) ping()
   $('live').textContent = 'live'
   $('live').className = 'live ok'
@@ -452,11 +461,11 @@ async function earlier() {
     const r = await get(`/api/log?before=${older}&limit=${EARLIER}${w}`)
     if (mine !== gen) return
     // the page stays where it was: what's added goes above
-    const h = document.body.scrollHeight
+    const h = sc.scrollHeight
     for (const m of r.messages) if (!messages.has(m.id)) messages.set(m.id, m)
     older = r.older ?? null
     renderAll(new Set())
-    window.scrollBy(0, document.body.scrollHeight - h)
+    sc.scrollTop += sc.scrollHeight - h
   } catch (e) { trouble(e) } finally { btn.disabled = false }
 }
 
@@ -492,7 +501,9 @@ function moveCursor(by) {
   renderFeed(new Set())
   document.querySelector(`[data-id="${CSS.escape(cursor)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
-function toNewest() { unseen = 0; following = true; renderPill(); window.scrollTo({ top: document.body.scrollHeight }) }
+function toNewest() { unseen = 0; paused = false; following = true; toBottom(); renderPill() }
+// Follow off is a scroll lock: the page stays where it is, even at the bottom, until it's turned on
+function toggleFollow() { if (following) { paused = true; following = false; renderPill() } else toNewest() }
 function closePops() { for (const id of ['help', 'notify']) $(id).hidden = true; $('bell').setAttribute('aria-expanded', 'false') }
 
 document.addEventListener('keydown', e => {
@@ -512,7 +523,10 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Enter' && r) toggle(r.id)
   else if (e.key === 'c' && r) setFilter({ text: `agent:${r.from_addr} agent:${r.to_addr}` })
   else if (e.key === 'm' && r) mute(r.from_addr)
-  else if (e.key === 'g') toNewest()
+  else if (e.key === 'g' || e.key === 'End') toNewest()
+  else if (e.key === 'f') toggleFollow()
+  else if (e.key === 'Home') sc.scrollTop = 0
+  else if (e.key === 'PageUp' || e.key === 'PageDown') sc.scrollBy({ top: (e.key === 'PageUp' ? -1 : 1) * sc.clientHeight * 0.9 })
   else if (e.key === '?') { const was = $('help').hidden; closePops(); $('help').hidden = !was }
   else return
   e.preventDefault()
@@ -529,19 +543,17 @@ $('search').addEventListener('input', () => { f.text = $('search').value; store.
 $('machine').onchange = () => setFilter({ machine: $('machine').value })
 $('earlier').onclick = earlier
 $('newpill').onclick = toNewest
+$('follow').onclick = toggleFollow
 $('keys').onclick = () => { const was = $('help').hidden; closePops(); $('help').hidden = !was }
 $('bell').onclick = () => { const was = $('notify').hidden; closePops(); $('notify').hidden = !was; $('bell').setAttribute('aria-expanded', String(was)) }
 for (const w of ['failed', 'match']) { $(`n-${w}`).checked = notes[w] && typeof Notification !== 'undefined' && Notification.permission === 'granted'; $(`n-${w}`).onchange = e => setNote(w, e.target.checked) }
 if (typeof Notification === 'undefined') { $('bell').hidden = true }
-window.addEventListener('scroll', () => {
-  following = nearBottom()
-  if (following && unseen) { unseen = 0; renderPill() }
+sc.addEventListener('scroll', () => {
+  following = !paused && nearBottom()
+  if (following) unseen = 0
+  renderPill()
 }, { passive: true })
 renderMuted()
-// the filters stay just under the top bar, however tall it is
-const topBar = () => document.documentElement.style.setProperty('--top', `${document.querySelector('.top').offsetHeight}px`)
-topBar()
-window.addEventListener('resize', topBar)
 
 session().then(() => {
   loop(pollLog, 1000)
