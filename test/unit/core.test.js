@@ -1133,6 +1133,10 @@ test('an older node is replaced; a newer one is used unless it speaks a newer pr
   assert.equal(nodeAction(h('0.0.1', PROTO)), 'replace', 'an older node is replaced')
   assert.equal(nodeAction(h(v, undefined)), 'replace', 'from before protocol numbers')
   assert.equal(nodeAction(h('999.0.0', PROTO - 1)), 'replace', 'the protocol decides first')
+  // a node from another channel's install was chosen to run, not left behind: used, whatever its version
+  assert.equal(nodeAction({ ...h('0.0.1-natterama.1', PROTO), channel: 'natterama' }), 'use')
+  assert.equal(nodeAction({ ...h('0.0.1', PROTO), channel: 'stable' }), 'replace', 'the same channel: as before')
+  assert.equal(nodeAction({ ...h(v, PROTO + 1), channel: 'natterama' }), 'stale', 'never across protocols')
 })
 
 test('ensureNode: a session from before an upgrade keeps using the new node, unless its protocol changed', async () => {

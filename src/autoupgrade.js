@@ -10,7 +10,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { autoUpgradeMode, cmpVersion, VERSION } from './config.js'
+import { autoUpgradeMode, cmpVersion, machineChannel, CHANNEL, VERSION } from './config.js'
 import { appBundle } from './self.js'
 import { inWindow, recover, SOAK_MS } from './appupgrade.js'
 import { readLatest, writeLatest } from './upgrade.js'
@@ -22,9 +22,11 @@ const LOG_MAX = 1 << 20
 
 /**
  * @param {{ dir: string, rank: (host: string) => number | null, myRank: () => number | null, log: (...a: any[]) => void,
- *   now?: () => number, start?: (args: string[]) => void, app?: string | null, mode?: () => string }} o
+ *   now?: () => number, start?: (args: string[]) => void, app?: string | null, mode?: () => string, channel?: () => string, build?: string }} o
+ * channel: the channel this machine follows; build: this build's. Releases are the stable channel, so
+ * only a stable build on a machine following stable upgrades itself (docs/design/channels.md).
  */
-export function createAutoUpgrade({ dir, rank, myRank, log, now = Date.now, start, app = appBundle(), mode = autoUpgradeMode }) {
+export function createAutoUpgrade({ dir, rank, myRank, log, now = Date.now, start, app = appBundle(), mode = autoUpgradeMode, channel = machineChannel, build = CHANNEL }) {
   // an hour each: a hello that only makes it check doesn't use up the turn of one that may hasten
   let lastCheck = 0, lastHasten = 0
   /** @type {import('node:child_process').ChildProcess | null} */
@@ -45,7 +47,7 @@ export function createAutoUpgrade({ dir, rank, myRank, log, now = Date.now, star
     log(`checking for an upgrade (natter upgrade --auto${args.length ? ' ' + args.join(' ') : ''}; its output is in upgrade.log)`)
     return true
   })
-  const on = () => !!app && mode() === 'on'
+  const on = () => !!app && mode() === 'on' && build === 'stable' && channel() === 'stable'
 
   /**
    * Each hour: once a night, in the window; and again that night if a release's 24 hours ran out

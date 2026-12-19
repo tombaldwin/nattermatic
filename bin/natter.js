@@ -81,7 +81,8 @@ async function main() {
         const { selfCmd } = await import('../src/claude.js')
         const { PROTO } = await import('../src/tls.js')
         noteProgram(homeDir(), selfCmd())
-        const p = await chooseProgram(homeDir(), selfCmd(), { version: VERSION, proto: PROTO })
+        const { CHANNEL, machineChannel } = await import('../src/config.js')
+        const p = await chooseProgram(homeDir(), selfCmd(), { version: VERSION, proto: PROTO, channel: CHANNEL }, machineChannel())
         if (p) {
           const up = async () => { try { const h = await new Local(loadConfig()).health(); return !!h && !('foreign' in h) } catch { return false } }
           const r = await runChosen(p, { onDemand: !!flags['on-demand'], up, log: s => console.error(s) })
@@ -204,6 +205,12 @@ async function main() {
     }
     case 'upgrade': {
       if (pos.length) throw new Error('usage: natter upgrade [--check] [--force] [--network] [--undo]')
+      // releases are the stable channel: a machine following another isn't upgraded from them, by hand or not
+      const { machineChannel } = await import('../src/config.js')
+      const offChannel = () => {
+        const ch = machineChannel()
+        if (ch !== 'stable') throw new Error(`this machine follows the ${ch} channel, whose builds are installed by hand, so it isn't upgraded from releases. To go back to releases: natter channel stable`)
+      }
       const { upgrade } = await import('../src/upgrade.js')
       const { appBundle } = await import('../src/self.js')
       let cfg
@@ -218,9 +225,11 @@ async function main() {
           const j = await undoLast(cfg.dir, deps, { force: !!flags.force })
           return console.log(`Put ${j.from} back (and the messages as they were before the upgrade to ${j.to}).`)
         }
+        offChannel()
         process.exitCode = await appUpgrade({ app, dir: cfg.dir, db: path.join(cfg.dir, 'nattermatic.db'), running: VERSION, auto: !!flags.auto, force: !!flags.force, check: !!flags.check, hasten: !!flags.hasten, saw: flags.saw, deps })
       } else {
         if (flags.undo) throw new Error('natter upgrade --undo is for the Mac app')
+        if (cfg) offChannel()
         process.exitCode = await upgrade({ version: VERSION, check: !!flags.check, force: !!flags.force, dir: cfg?.dir })
       }
       if (flags.network && !process.exitCode && cfg) {
@@ -247,6 +256,11 @@ async function main() {
       if (m === 'on' && !appBundle()) console.log('This install isn\'t the Mac app, so it can\'t upgrade itself: sessions are told of new releases instead.')
       if (!want) console.log(`Change it with: natter auto-upgrade ${AUTO_UPGRADE.join(' | ')}`)
       return
+    }
+    case 'channel': {
+      const { channel } = await import('../src/channel.js')
+      if (pos.length > 1) throw new Error('usage: natter channel [stable | <name>]')
+      return channel(pos[0]?.trim().toLowerCase())
     }
     case 'who': {
       const p = await (await client()).req('GET', '/local/peers')
@@ -298,7 +312,8 @@ async function main() {
       // file: what this is underneath any launcher, so doctor can tell a wrapper from another install
       let file = BIN
       try { file = (await import('node:fs')).realpathSync(file) } catch {}
-      return console.log(JSON.stringify({ version: VERSION, proto: PROTO, file }))
+      const { CHANNEL } = await import('../src/config.js')
+      return console.log(JSON.stringify({ version: VERSION, proto: PROTO, channel: CHANNEL, file }))
     }
     case 'help': {
       if (!pos.length) return console.log(mainHelp(VERSION))

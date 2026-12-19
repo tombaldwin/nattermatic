@@ -30,7 +30,7 @@ import { createInvites } from './invites.js'
 import { createPeers } from './peers.js'
 import { createMessages } from './messages.js'
 import { createLeases, sessionId } from './leases.js'
-import { parsePeer, normHost, machineName, sanitizeName, shQuote, validAddr, tailscaleNameAsync, localIPv4s, errMsg, ensureHomeDir, rosterPath, MAX_TTL_MS, VERSION } from './config.js'
+import { parsePeer, normHost, machineName, sanitizeName, shQuote, validAddr, tailscaleNameAsync, localIPv4s, errMsg, ensureHomeDir, rosterPath, MAX_TTL_MS, VERSION, CHANNEL } from './config.js'
 
 const MAX_JOIN_REQ = 16 << 10          // a join request (before any identity check) is small
 const MAX_NEWCOMER_REQ = 2 * MAX_ROSTER_BYTES   // a new member's first hello, read before it has proved its key
@@ -425,7 +425,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
 
     if (p === '/health') {
       if (!local) return reply(res, 404, { error: 'not found' })
-      return reply(res, 200, { ok: true, host: cfg.host, net: cfg.net, fp: me.fp, version: VERSION, proto: PROTO, pid: process.pid })
+      return reply(res, 200, { ok: true, host: cfg.host, net: cfg.net, fp: me.fp, version: VERSION, proto: PROTO, channel: CHANNEL, pid: process.pid })
     }
 
     if (p.startsWith('/local/')) {
@@ -564,7 +564,7 @@ export async function runNode(cfg, log = (...a) => { try { console.error(new Dat
       }
       case 'GET /local/status':
         return reply(res, 200, {
-          host: cfg.host, aliases: [...selfAliases], net: shortFp(cfg.net), fp: shortFp(me.fp), port: cfg.port, version: VERSION, pid: process.pid,
+          host: cfg.host, aliases: [...selfAliases], net: shortFp(cfg.net), fp: shortFp(me.fp), port: cfg.port, version: VERSION, channel: CHANNEL, pid: process.pid,
           member: roster.members.has(me.fp), removed: roster.removed.has(me.fp),
           roster: rosterStatus(),
           members: members(), sessions: [...sessions.keys()], counts: q.counts.all(), peers: allPeers(),

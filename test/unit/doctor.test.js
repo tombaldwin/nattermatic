@@ -80,3 +80,28 @@ test('nattermatic installed more than once: each with its version, and which is 
   f.installs = []
   assert.doesNotMatch(formatFindings(diagnose(f)), /more than once/)
 })
+
+test('installs on different channels side by side: not "more than once"; the one followed, and the node it runs', () => {
+  const f = healthy()
+  f.self = '/Applications/nattermatic.app/natter'; f.pathFile = f.self
+  const nat = { file: '/opt/natterama/lib/node_modules/nattermatic/bin/natter.js', version: '0.7.3-natterama.1', channel: 'natterama' }
+  f.installs = [nat]
+  f.channel = 'natterama'
+  f.health = { ...f.health, version: nat.version, channel: 'natterama' }
+  let text = formatFindings(diagnose(f))
+  assert.doesNotMatch(text, /more than once/)
+  assert.match(text, /node 0\.7\.3-natterama\.1 \(the natterama channel\) is running/)
+  assert.match(text, /following the natterama channel, so releases aren't installed here; also installed: \/Applications\/nattermatic\.app\/natter \(\d[^)]*\), the natter on PATH, stable/)
+  // the node is still the release's (switched without a restart)
+  f.health = { ...f.health, version: VERSION, channel: undefined }
+  assert.match(formatFindings(diagnose(f)), /follows the natterama channel, but its node runs the stable install[^]*natter channel natterama/)
+  // following a channel nothing here is on
+  f.installs = []
+  assert.match(formatFindings(diagnose(f)), /follows the natterama channel, but nothing installed here is on it[^]*natter channel stable/)
+  // two natterama installs: more than once, on that channel
+  f.installs = [nat, { ...nat, file: '/elsewhere/natter.js' }]
+  f.health = { ...f.health, version: nat.version, channel: 'natterama' }
+  text = formatFindings(diagnose(f))
+  assert.match(text, /installed more than once here on the natterama channel: [^]*natterama\/[^]*elsewhere/)
+  assert.doesNotMatch(text, /more than once here on the stable/)
+})

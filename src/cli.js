@@ -133,6 +133,16 @@ your agreement, or themselves (natter auto-upgrade).
 Turning it on needs a terminal: run it yourself, not through an agent. Other machines can't change
 it, and can never say what is installed: that's checked here, against Apple's signature.`,
   },
+  {
+    name: 'channel', args: '[stable | <name>]', summary: 'choose which line of builds this machine follows (stable: releases)',
+    help: `  stable   releases, upgraded by natter upgrade and auto-upgrade (the default)
+  <name>   another line of builds, installed by hand beside the release (natterama, say): its
+           install runs this machine's node even where the release is newer, and releases aren't
+           installed over it, by hand or automatically, until you go back with natter channel stable
+With no argument, shows the channel and what's installed here. Changing it restarts the node, so the
+chosen install's node runs. Following a channel other than stable needs a terminal: run it yourself,
+not through an agent.`,
+  },
   { name: 'who', summary: 'show which agents are online, here and on other machines' },
   { name: 'status', summary: 'show this machine\'s node status as JSON' },
   {

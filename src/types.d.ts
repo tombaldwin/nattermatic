@@ -124,7 +124,7 @@ export interface Member {
 export type AcceptResult = 'live' | 'queued' | 'held' | 'expired' | 'full' | 'unknown-sender' | 'rekeyed' | null
 
 /** Health reply from a node's /health endpoint. */
-export interface Health { ok: boolean; host: string; net: string; fp: string; version: string; proto?: number; pid: number }
+export interface Health { ok: boolean; host: string; net: string; fp: string; version: string; proto?: number; channel?: string; pid: number }
 
 /** A Claude account on this machine ('' dir = the default account). */
 export interface ClaudeAccount { dir: string; alias: string; aliasValue?: string }
@@ -146,6 +146,8 @@ export interface ConfigFile {
   autonomy?: 'act' | 'reply' | 'ask'
   /** whether this machine upgrades itself: `natter auto-upgrade` */
   autoUpgrade?: 'off' | 'notify' | 'on'
+  /** the channel this machine follows (natter channel): 'stable' (releases) when absent */
+  channel?: string
 }
 
 /** A message pushed to a session over the local stream. */

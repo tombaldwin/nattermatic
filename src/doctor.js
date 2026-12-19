@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import path from 'node:path'
-import { homeDir, loadConfig, VERSION, cmpVersion, errMsg, autoUpgradeMode } from './config.js'
+import { homeDir, loadConfig, VERSION, CHANNEL, cmpVersion, errMsg, autoUpgradeMode, machineChannel } from './config.js'
 import { appBundle } from './self.js'
 import { readJournal, upgradeRunning } from './appupgrade.js'
 import { readLatest } from './upgrade.js'
@@ -25,7 +25,7 @@ import { listPrograms, askProgram } from './programs.js'
  *   claude?: { found: boolean, version: string, accounts: { alias: string, registered: boolean }[] },
  *   codex?: { present: boolean, onPath?: boolean, configured: boolean, wakes: boolean },
  *   onPath: boolean, oldHome: boolean, oldCli: string, platform: string,
- *   self?: string, pathFile?: string, installs?: { file: string, version: string }[],
+ *   self?: string, pathFile?: string, installs?: { file: string, version: string, channel?: string }[], channel?: string,
  *   upgrades?: { mode: string, app: boolean, last?: { at: number, from: string, to: string, result: string, why?: string }, stuck?: string },
  * }} Facts
  * @typedef {{ level: 'ok' | 'warn' | 'fail', text: string, fix?: string }} Finding
@@ -48,7 +48,8 @@ export async function gather() {
   // a launcher for this same install (the installer's wrapper in ~/.nattermatic/bin) says it runs this file
   const asked = await Promise.all(others.map(async c => ({ c, p: await askProgram(c) })))
   f.installs = await Promise.all(asked.filter(({ p }) => !p?.file || real(p.file) !== f.self)
-    .map(async ({ c, p }) => ({ file: real(c.at(-1) ?? ''), version: p?.version ?? await plainVersion(c) })))
+    .map(async ({ c, p }) => ({ file: real(c.at(-1) ?? ''), version: p?.version ?? await plainVersion(c), channel: p?.channel ?? 'stable' })))
+  f.channel = machineChannel()
   let cfg
   try { cfg = loadConfig() } catch (e) { f.setupError = errMsg(e) }
   if (cfg) {
@@ -115,7 +116,7 @@ export function diagnose(f) {
     const action = nodeAction(h)
     if (action === 'stale') warn(`this natter (${VERSION}) is older than the running node (${h.version})`, 'an older copy is first on PATH: run `which -a natter` and remove the old one')
     else if (action === 'replace') warn(`the running node is ${h.version}, older than this natter (${VERSION})`, 'run `natter setup` to restart it on this version')
-    else ok(`node ${h.version} is running as ${f.host}:${f.port}`)
+    else ok(`node ${h.version}${(h.channel ?? 'stable') !== 'stable' ? ` (the ${h.channel} channel)` : ''} is running as ${f.host}:${f.port}`)
   }
   if (f.nodeError) fail(`the node didn't answer: ${f.nodeError}`, 'see ~/.nattermatic/node.log, then run `natter setup`')
 
@@ -168,11 +169,22 @@ export function diagnose(f) {
     else ok('Codex is set up and can be woken')
   }
 
-  // more than one install (#4)
-  if (f.installs?.length) {
-    const list = [{ file: f.self ?? '', version: VERSION }, ...f.installs]
-      .map(i => `${i.file} (${i.version || 'version not known'})${i.file === f.pathFile ? ', the natter on PATH' : ''}`)
-    warn(`nattermatic is installed more than once here: ${list.join('; ')}`, 'keep one and remove the others (an npm install with `npm uninstall -g nattermatic`): an install from before 0.4.2 can still start its own, older node')
+  // more than one install (#4): of one channel. Installs on different channels are meant to be side by
+  // side (docs/design/channels.md): the one on the channel this machine follows runs the node
+  const want = f.channel ?? 'stable'
+  const all = [{ file: f.self ?? '', version: VERSION, channel: CHANNEL }, ...(f.installs ?? []).map(i => ({ ...i, channel: i.channel ?? 'stable' }))]
+  const named = (/** @type {{ file: string, version: string }} */ i) => `${i.file} (${i.version || 'version not known'})${i.file === f.pathFile ? ', the natter on PATH' : ''}`
+  for (const ch of new Set(all.map(i => i.channel))) {
+    const these = all.filter(i => i.channel === ch)
+    if (these.length > 1) warn(`nattermatic is installed more than once here${ch !== 'stable' || all.length > these.length ? ` on the ${ch} channel` : ''}: ${these.map(named).join('; ')}`, 'keep one and remove the others (an npm install with `npm uninstall -g nattermatic`): an install from before 0.4.2 can still start its own, older node')
+  }
+  if (want !== 'stable' || all.some(i => i.channel !== 'stable')) {
+    if (!all.some(i => i.channel === want)) warn(`this machine follows the ${want} channel, but nothing installed here is on it, so the newest install runs the node`, `install a ${want} build, or go back to releases: natter channel stable`)
+    else {
+      const node = h && !('foreign' in h) ? (h.channel ?? 'stable') : want
+      if (node !== want) warn(`this machine follows the ${want} channel, but its node runs the ${node} install`, `natter channel ${want} restarts it`)
+      else ok(`following the ${want} channel${want === 'stable' ? ' (releases)' : ', so releases aren\'t installed here'}; also installed: ${all.filter(i => i.channel !== want).map(i => `${named(i)}, ${i.channel}`).join('; ') || 'nothing else'}`)
+    }
   }
 
   // upgrades
@@ -181,7 +193,7 @@ export function diagnose(f) {
     if (u.stuck) warn(`an upgrade is part way: ${u.stuck}`, 'starting the node (any natter command) finishes or undoes it, or natter upgrade --undo puts the previous version back; see ~/.nattermatic/upgrade.log')
     if (u.last?.result === 'undone') warn(`the upgrade to ${u.last.to} on ${new Date(u.last.at).toLocaleString()} was undone: the new node ${u.last.why ?? 'didn\'t stay up'}`, 'see ~/.nattermatic/upgrade.log; natter upgrade tries it again')
     if (u.mode === 'on' && !u.app) warn('auto-upgrade is on, but this install isn\'t the Mac app, so it can\'t upgrade itself', 'upgrade with natter upgrade when sessions say a release is out')
-    else ok(`auto-upgrade: ${u.mode}${u.last?.result === 'upgraded' ? ` (last upgraded ${u.last.from} → ${u.last.to}, ${new Date(u.last.at).toLocaleString()})` : ''}`)
+    else ok(`auto-upgrade: ${u.mode}${u.mode !== 'off' && (f.channel ?? 'stable') !== 'stable' ? ` (not while this machine follows the ${f.channel} channel)` : ''}${u.last?.result === 'upgraded' ? ` (last upgraded ${u.last.from} → ${u.last.to}, ${new Date(u.last.at).toLocaleString()})` : ''}`)
   }
 
   // leftovers from before the rename

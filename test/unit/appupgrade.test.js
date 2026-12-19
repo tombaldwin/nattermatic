@@ -400,6 +400,21 @@ test('a health check that throws counts as not staying up; one upgrade at a time
   }
 })
 
+test('no automatic upgrade on a machine following another channel, or from a build on one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-auto-'))
+  try {
+    const runs = /** @type {string[][]} */ ([])
+    const now = new Date(2026, 0, 3, 3, 0).getTime()
+    const newer = VERSION.replace(/^(\d+)\./, (_, x) => `${Number(x) + 1}.`)
+    const make = (/** @type {string} */ channel, /** @type {string} */ build) => createAutoUpgrade({ dir, log: () => {}, now: () => now, start: args => runs.push(args), app: '/Applications/nattermatic.app', mode: () => 'on', rank: () => 0, myRank: () => 1, channel: () => channel, build })
+    for (const a of [make('natterama', 'stable'), make('stable', 'natterama'), make('natterama', 'natterama')]) { a.tick(); a.heard('anya.local', newer) }
+    assert.equal(runs.length, 0)
+    const a = make('stable', 'stable')
+    a.tick()
+    assert.equal(runs.length, 1, 'a release following stable upgrades as before')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('the node starts an automatic upgrade once a night, and on a newer version heard at most once an hour, hastened only by a machine that joined earlier', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'natter-auto-'))
   try {

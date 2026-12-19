@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`natter channel`: a machine can follow builds other than the releases.** A build from another
+  line of work (natterama, say), installed by hand beside the release, says which channel it's on.
+  `natter channel natterama` (from a terminal) makes its install run this machine's node even where
+  the release is newer, and keeps releases off the machine: `natter upgrade` says so, and automatic
+  upgrades and release notices stop. `natter channel stable` goes back. Doctor no longer calls
+  installs on different channels "installed more than once", and says which channel the machine
+  follows. Nothing changes on a machine that doesn't use it. See docs/design/channels.md.
+
 ## 0.7.3 — 2026-12-19
 
 - **`natter watch` scrolls like a terminal.** The page fits the window: the bar, the filters and the

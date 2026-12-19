@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import net from 'node:net'
 import crypto from 'node:crypto'
 import { authedRequest, authedRaw, PinError, ProtoError, StartingError, PROTO } from './tls.js'
-import { cmpVersion, ensureHomeDir, errCode, errMsg, readIdentity, rosterPath, sleep, VERSION } from './config.js'
+import { CHANNEL, cmpVersion, ensureHomeDir, errCode, errMsg, readIdentity, rosterPath, sleep, VERSION } from './config.js'
 import { Roster } from './roster.js'
 import { selfCmd } from './claude.js'
 
@@ -28,13 +28,16 @@ export class StaleError extends Error {}
 /**
  * What a client should do about the node it found. 'use' it; 'replace' it with this version (it's
  * older); or 'stale': nattermatic was upgraded while this process was running and the node speaks a
- * newer protocol, so this process has to be restarted. A newer node that speaks the same protocol is
+ * newer protocol, so this process has to be restarted. A node on another channel is used. A newer node that speaks the same protocol is
  * used as it is: refusing it would cut off every session running when the machine upgraded.
  * @param {import('./types.js').Health} h @returns {'use' | 'replace' | 'stale'}
  */
 export function nodeAction(h) {
   const proto = h.proto ?? 0     // nodes from before the protocol number count as older
   if (proto !== PROTO) return proto > PROTO ? 'stale' : 'replace'
+  // a node from another channel's install was chosen to run (programs.js: the channel this machine
+  // follows), not left behind by an upgrade: its version says nothing about this one's
+  if ((h.channel ?? 'stable') !== CHANNEL) return 'use'
   return h.version === VERSION || cmpVersion(h.version, VERSION) > 0 ? 'use' : 'replace'
 }
 

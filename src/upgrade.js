@@ -7,7 +7,7 @@
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { cmpVersion, autoUpgradeMode } from './config.js'
+import { cmpVersion, autoUpgradeMode, machineChannel } from './config.js'
 
 export const INSTALLER = 'https://nattermatic.com/install.sh'
 export const INSTALL_LINE = `curl -fsSL ${INSTALLER} | sh`
@@ -113,19 +113,20 @@ export function peerNewer(version, status) {
  * runs and no session here has been told of it yet; '' if not. When another member says it runs
  * something newer and the latest release wasn't checked in the last day, checks it meanwhile (for the
  * next session: this one isn't kept waiting). Nothing when natter auto-upgrade is off, except that an
- * upgrade was undone (said once).
+ * upgrade was undone (said once); nor on a machine following a channel other than stable, whose
+ * builds aren't releases.
  * @param {string} dir @param {string} version @param {any} status the node's /local/status
- * @param {{ now?: number, fetch?: () => Promise<string>, mode?: string }} [o]
+ * @param {{ now?: number, fetch?: () => Promise<string>, mode?: string, channel?: string }} [o]
  * @returns {{ note: string, checking: Promise<void> | null }}
  */
-export function sessionNote(dir, version, status, { now = Date.now(), fetch = () => fetchInstaller(15), mode = autoUpgradeMode() } = {}) {
+export function sessionNote(dir, version, status, { now = Date.now(), fetch = () => fetchInstaller(15), mode = autoUpgradeMode(), channel = machineChannel() } = {}) {
   const l = readLatest(dir)
   // an upgrade that was undone: said once, whatever the setting
   if (l.last?.result === 'undone' && !l.last.told) {
     writeLatest(dir, { ...l, last: { ...l.last, told: true } })
     return { note: ` nattermatic tried to upgrade this machine to ${l.last.to}, and put ${l.last.from} back: the new node ${l.last.why ?? 'didn\'t stay up'}. Tell your user (natter doctor and ~/.nattermatic/upgrade.log say more).`, checking: null }
   }
-  if (mode === 'off') return { note: '', checking: null }
+  if (mode === 'off' || channel !== 'stable') return { note: '', checking: null }
   const checking = peerNewer(version, status) && !(now - Number(l.checked_at || 0) < DAY)
     ? fetch().then(script => { const r = releaseOf(script); if (r && script.startsWith('#!')) saveLatest(dir, r, now) }, () => {})
     : null

@@ -6,6 +6,11 @@ import { execFile, execFileSync } from 'node:child_process'
 import { fingerprint } from './cert.js'
 
 export const VERSION = '0.7.3'
+/**
+ * The channel this build is on: 'stable' for releases. A build from another line of work (natterama,
+ * say) has its own name here, and is installed by hand (docs/design/channels.md).
+ */
+export const CHANNEL = 'stable'
 
 export function homeDir() {
   return process.env.NATTERMATIC_HOME || path.join(os.homedir(), '.nattermatic')
@@ -308,6 +313,19 @@ export function autoUpgradeMode() {
   let v
   try { v = readConfigFile()?.autoUpgrade } catch { return 'notify' }
   return AUTO_UPGRADE.includes(/** @type {any} */ (v)) ? /** @type {typeof AUTO_UPGRADE[number]} */ (v) : 'notify'
+}
+
+/** A channel's name: 'stable', or another line of builds (lowercase letters, digits and dashes). */
+export const CHANNEL_NAME = /^[a-z][a-z0-9-]{0,19}$/
+/**
+ * The channel this machine follows (`natter channel`): its node is run by an install on that channel
+ * if there is one, and only 'stable' is upgraded from releases. A config that can't be read, or a name
+ * that isn't one, is 'stable'. @returns {string}
+ */
+export function machineChannel() {
+  let v
+  try { v = readConfigFile()?.channel } catch { return 'stable' }
+  return typeof v === 'string' && CHANNEL_NAME.test(v) ? v : 'stable'
 }
 
 /** Merge `obj` into config.json. @param {import('./types.js').ConfigFile} obj */

@@ -1,7 +1,9 @@
 // A machine can have more than one nattermatic installed: the app, and an older npm `natter` still on
 // the PATH, say. Whichever starts the node (a session, the CLI, the background service), the node
 // that runs should be the newest one that speaks this program's protocol: otherwise an older install
-// starts an older node, a newer client replaces it, and so on (#4).
+// starts an older node, a newer client replaces it, and so on (#4). Newest within the channel this
+// machine follows (`natter channel`, docs/design/channels.md): an install on that channel runs the
+// node even if another is newer; with none, the newest of any.
 //
 // Every program that starts a node or runs setup notes its command here. Only commands are kept, never
 // versions: a program can be upgraded or downgraded in place, so each one is asked its version when
@@ -9,13 +11,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
-import { cmpVersion, writeAtomic, errMsg } from './config.js'
+import { cmpVersion, writeAtomic, errMsg, CHANNEL_NAME } from './config.js'
 
 const FILE = 'programs.json'
 const MAX = 8
 export const ASK_TIMEOUT_MS = 3000
 
-/** @typedef {{ cmd: string[], version: string, proto: number, file?: string }} Program */
+/** @typedef {{ cmd: string[], version: string, proto: number, channel: string, file?: string }} Program */
 
 /** A program's identity is its file (the node binary that runs it may move, the script doesn't). @param {string[]} cmd */
 const key = cmd => cmd.at(-1) ?? ''
@@ -53,35 +55,42 @@ export function askProgram(cmd) {
       if (err) return resolve(null)
       try {
         const v = JSON.parse(out)
-        resolve(typeof v?.version === 'string' && Number.isInteger(v?.proto) ? { cmd, version: v.version, proto: v.proto, ...(typeof v.file === 'string' && v.file ? { file: v.file } : {}) } : null)
+        // (one from before channels says none: it's a release)
+        const channel = typeof v?.channel === 'string' && CHANNEL_NAME.test(v.channel) ? v.channel : 'stable'
+        resolve(typeof v?.version === 'string' && Number.isInteger(v?.proto) ? { cmd, version: v.version, proto: v.proto, channel, ...(typeof v.file === 'string' && v.file ? { file: v.file } : {}) } : null)
       } catch { resolve(null) }
     })
   })
 }
 
 /**
- * Of these, the program to run the node instead of this one: the newest with the same protocol, if
- * it's newer than this one. A newer protocol is never chosen: an older client couldn't use its node,
- * and its sessions would all be told to restart, into the same older client.
- * @param {(Program | null)[]} found @param {{ version: string, proto: number }} self
+ * Of these, the program to run the node instead of this one: of those with the same protocol, one on
+ * the channel `want` before one on another, and then the newest; null if that's this one. A newer
+ * protocol is never chosen: an older client couldn't use its node, and its sessions would all be told
+ * to restart, into the same older client.
+ * @param {(Program | null)[]} found @param {{ version: string, proto: number, channel?: string }} self
+ * @param {string} [want] the channel this machine follows
  */
-export function pick(found, self) {
+export function pick(found, self, want = 'stable') {
+  /** @param {{ version: string, channel?: string }} a @param {{ version: string, channel?: string }} b how much better a is */
+  const better = (a, b) => (((a.channel ?? 'stable') === want ? 1 : 0) - ((b.channel ?? 'stable') === want ? 1 : 0)) || cmpVersion(a.version, b.version)
   let best = /** @type {Program | null} */ (null)
   for (const p of found) {
-    if (!p || p.proto !== self.proto || cmpVersion(p.version, self.version) <= 0) continue
-    if (!best || cmpVersion(p.version, best.version) > 0) best = p
+    if (!p || p.proto !== self.proto || better(p, self) <= 0) continue
+    if (!best || better(p, best) > 0) best = p
   }
   return best
 }
 
 /**
- * The newer program, among those noted, that should run this machine's node, or null for this one.
- * @param {string} dir @param {string[]} self this program's command @param {{ version: string, proto: number }} me
- * @param {(cmd: string[]) => Promise<Program | null>} [ask]
+ * The program, among those noted, that should run this machine's node instead of this one (see
+ * pick), or null for this one.
+ * @param {string} dir @param {string[]} self this program's command @param {{ version: string, proto: number, channel?: string }} me
+ * @param {string} [want] the channel this machine follows @param {(cmd: string[]) => Promise<Program | null>} [ask]
  */
-export async function chooseProgram(dir, self, me, ask = askProgram) {
+export async function chooseProgram(dir, self, me, want = 'stable', ask = askProgram) {
   const others = listPrograms(dir).filter(c => key(c) !== key(self) && fs.existsSync(key(c)))
-  return pick(await Promise.all(others.map(ask)), me)
+  return pick(await Promise.all(others.map(ask)), me, want)
 }
 
 /**
@@ -95,7 +104,7 @@ export async function chooseProgram(dir, self, me, ask = askProgram) {
  * @returns {Promise<{ code: number, up: boolean, stopped: boolean }>}
  */
 export function runChosen(p, { onDemand, up, log }) {
-  log(`running the node of the newer nattermatic ${p.version} installed at ${key(p.cmd)}`)
+  log(`running the node of nattermatic ${p.version}${p.channel !== 'stable' ? ` (${p.channel})` : ''} installed at ${key(p.cmd)}`)
   const child = spawn(p.cmd[0], [...p.cmd.slice(1), 'node', '--chosen', ...(onDemand ? ['--on-demand'] : [])], { stdio: 'inherit', env: process.env, detached: onDemand })
   return new Promise(resolve => {
     let done = false, seen = false, stopped = false
