@@ -5,7 +5,7 @@ import crypto from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
 import { fingerprint } from './cert.js'
 
-export const VERSION = '0.7.3'
+export const VERSION = '0.7.4'
 /**
  * The channel this build is on: 'stable' for releases. A build from another line of work (natterama,
  * say) has its own name here, and is installed by hand (docs/design/channels.md).

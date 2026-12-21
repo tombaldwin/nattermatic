@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 — 2026-12-21
 
 - **`natter channel`: a machine can follow builds other than the releases.** A build from another
   line of work (natterama, say), installed by hand beside the release, says which channel it's on.
