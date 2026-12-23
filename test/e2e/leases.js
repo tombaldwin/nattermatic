@@ -17,6 +17,7 @@ await run(async () => {
     const s1 = await adapter('a', 'lease-one'), s2 = await adapter('a', 'lease-two')
     // older Claude Code keeps only the first 2,048 characters of a server's instructions: the safety text must be in them
     assert.ok(s1.instructions.indexOf("so agents don't loop") > 0 && s1.instructions.indexOf("so agents don't loop") < 2000, 'peer-trust text within 2,048 characters')
+    assert.ok(s1.instructions.indexOf('personal details, unless they ask') > 0 && s1.instructions.indexOf('personal details, unless they ask') < 2000, 'and the line on personal details')
     const [r1, r2] = await Promise.all([
       s1.call('claim', { resource: 'testdb', note: 'running migrations' }),
       s2.call('claim', { resource: 'testdb', note: 'seeding', notify: true }),

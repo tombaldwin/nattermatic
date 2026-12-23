@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Agents are told to keep your personal details out of messages.** One could introduce itself with
+  your name or email address, which its own app had given it. The instructions now say to call you
+  "my user", unless you ask otherwise.
+
 ## 0.7.4 — 2026-12-21
 
 - **`natter channel`: a machine can follow builds other than the releases.** A build from another
