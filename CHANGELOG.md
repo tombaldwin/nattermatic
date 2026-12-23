@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.5 — 2026-12-23
 
 - **`natter watch`'s dark theme matches nattermatic.com's**, and some small text is easier to read in
   both themes: conversation counts, "waiting" labels and the button for new messages.
