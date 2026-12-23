@@ -8,16 +8,18 @@
   --night: #102a33; --night-2: #0b1f26;
   --bg: var(--nm-paper); --panel: #FBF6EA; --side: #EFE3C6; --ink: var(--nm-ink); --muted: #5B615C; --line: #D8C9A6;
   --edge: var(--nm-ink); --shadow: var(--nm-ink);
-  --ok: #2E7D68; --wait: #9A6A12; --bad: var(--nm-red-dark);
+  --field: var(--panel); --foot: var(--side);
+  --ok: #2E7D68; --wait: #8A5D0C; --bad: var(--nm-red-dark);
   --chip-s: 60%; --chip-l: 86%; --chip-t: 24%;
   --sans: "Jost", "Futura", "Avenir Next", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0d2128; --panel: #14323c; --side: #112a33; --ink: var(--nm-paper); --muted: #A7A397; --line: #234a55;
-    --edge: #2f6170; --shadow: #050f13;
-    --ok: var(--nm-mint); --wait: var(--nm-mustard); --bad: #F08A6E; --chip-s: 45%; --chip-l: 28%; --chip-t: 88%; }
+  /* nattermatic.com's dark theme, so the two match */
+  :root { --bg: #0C181C; --panel: #16272D; --side: #13232A; --ink: #EDE3CB; --muted: #A9AEA2; --line: #2A4149;
+    --edge: #35525B; --shadow: #04090B; --field: #0A1316; --foot: #050C0F;
+    --ok: var(--nm-mint); --wait: var(--nm-mustard); --bad: #F0866E; --chip-s: 45%; --chip-l: 28%; --chip-t: 88%; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -55,7 +57,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(
 .thread.on { background: var(--nm-ink); color: var(--nm-paper); }
 @media (prefers-color-scheme: dark) { .thread.on { background: var(--nm-mustard); color: var(--nm-ink); } }
 .thread .name { flex: 1; overflow-wrap: anywhere; }
-.thread .count { opacity: .65; }
+.thread .count { opacity: .8; }
 .machine { padding: 8px 0; border-bottom: 1px dashed var(--line); }
 .mtop { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 13px; }
 .mname { flex: 1; overflow-wrap: anywhere; }
@@ -96,12 +98,13 @@ body.over .side { display: none; }
 .broken { max-width: 520px; margin: 24px auto; text-align: center; }
 .broken img { width: 100%; max-width: 380px; height: auto; }
 .broken p { font-size: 18px; font-weight: 600; margin: 8px 0 0; }
-.foot { flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 7px 28px; color: var(--muted); font-size: 12.5px; letter-spacing: .04em; border-top: 2px solid var(--line); background: var(--side); }
+.foot { flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 7px 28px; color: var(--muted); font-size: 12.5px; letter-spacing: .04em; border-top: 2px solid var(--line); background: var(--foot); }
 
 /* ---- the filters: search, machine, state, notifications, keys; muted agents under them ---- */
 .filters { flex: none; position: relative; z-index: 1; padding: 14px 32px 10px; max-width: calc(980px + 64px); }
 .searchrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.search { flex: 1 1 260px; min-width: 0; font: 14px var(--mono); padding: 8px 12px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.search { flex: 1 1 260px; min-width: 0; font: 14px var(--mono); padding: 8px 12px; border: 2px solid var(--edge); border-radius: 8px; background: var(--field); color: var(--ink); }
+.search::placeholder { color: var(--muted); opacity: 1; }
 .search:focus, .machine-pick:focus, .states button:focus-visible, .iconbtn:focus-visible { outline: 3px solid var(--nm-mustard); outline-offset: 1px; }
 .machine-pick { font: 14px var(--sans); padding: 7px 8px; border: 2px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); max-width: 220px; }
 .states { display: inline-flex; border: 2px solid var(--edge); border-radius: 8px; overflow: hidden; }
@@ -152,7 +155,7 @@ button.agent:hover { filter: brightness(.95); text-decoration: underline; }
 @media (prefers-color-scheme: dark) { .follow.on { background: var(--nm-mustard); color: var(--nm-ink); } .follow.on::before { color: var(--nm-red-dark); } }
 .follow:focus-visible { outline: 3px solid var(--nm-mustard); outline-offset: 1px; }
 .newpill { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 3; font: 600 13px var(--sans); letter-spacing: .06em;
-  padding: 8px 16px; border-radius: 999px; border: 2px solid var(--nm-ink); background: var(--nm-red); color: #fff; box-shadow: 3px 3px 0 var(--nm-ink); cursor: pointer; }
+  padding: 8px 16px; border-radius: 999px; border: 2px solid var(--nm-ink); background: var(--nm-red-dark); color: #fff; box-shadow: 3px 3px 0 var(--nm-ink); cursor: pointer; }
 
 /* ---- the activity strip ---- */
 .h2note { font-weight: 400; letter-spacing: .04em; text-transform: none; color: var(--muted); margin-left: 6px; }
