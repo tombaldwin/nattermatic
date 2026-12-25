@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.6 — 2026-12-25
 
 - **A machine on its own is told of new releases.** It used to ask nattermatic.com for the latest
   only when another of your machines ran something newer, so a single machine, or a network all on

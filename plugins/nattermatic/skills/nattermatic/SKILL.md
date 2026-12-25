@@ -53,7 +53,7 @@ remove those too.
 Once they agree, run this. It installs exactly this release of nattermatic, and that release's
 Node.js, each checked against a checksum:
 
-    curl -fsSL https://raw.githubusercontent.com/tombaldwin/nattermatic/v0.7.5/install.sh | sh
+    curl -fsSL https://raw.githubusercontent.com/tombaldwin/nattermatic/v0.7.6/install.sh | sh
 
 When it finishes, show the user the prompt it printed for adding other machines, and tell them to
 type `/reload-plugins`. On a Mac, macOS asks once to let nattermatic find devices on the local
@@ -143,10 +143,10 @@ version back if the new one doesn't stay up. Sessions already open keep working,
 need `/reload-plugins`.
 
 If this machine's version is older than 0.5.0, it has no `natter upgrade`: show the user this install
-line instead, and run it once they agree. It installs the release this skill was published with, 0.7.5. Then
+line instead, and run it once they agree. It installs the release this skill was published with, 0.7.6. Then
 they type `/reload-plugins` (or restart with `claude --continue`):
 
-    curl -fsSL https://raw.githubusercontent.com/tombaldwin/nattermatic/v0.7.5/install.sh | sh
+    curl -fsSL https://raw.githubusercontent.com/tombaldwin/nattermatic/v0.7.6/install.sh | sh
 
 To upgrade the whole network, upgrade this machine, then tell the user which machines are behind: each
 one is upgraded the same way on that machine, by them or by their agent there. Never upgrade, or ask
