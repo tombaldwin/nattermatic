@@ -149,7 +149,7 @@ Outside the window (see 4), only while no session is connected to the node.
 
 ### 4. Upgrading the network: no new message
 
-Hellos already carry each machine's version, from its own key (`noteVersion`), and `peerNewer`
+Hellos already carry each machine's version, from its own key (`noteVersion`), and `peerNewer` (since removed)
 already uses it to check for a release. So:
 
 `natter upgrade --network` upgrades this machine, then says hello to every member at once, so each

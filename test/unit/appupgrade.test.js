@@ -214,8 +214,8 @@ test('a new node that never answers, or keeps restarting, is undone: the previou
       assert.equal(st.failed, '0.7.0')
       assert.equal(st.last?.result, 'undone')
       // sessions are told once, whatever the setting
-      assert.match(sessionNote(m.dir, '0.6.1', null, { mode: 'off' }).note, /tried to upgrade this machine to 0\.7\.0, and put 0\.6\.1 back/)
-      assert.equal(sessionNote(m.dir, '0.6.1', null, { mode: 'off' }).note, '')
+      assert.match(sessionNote(m.dir, '0.6.1', { mode: 'off' }).note, /tried to upgrade this machine to 0\.7\.0, and put 0\.6\.1 back/)
+      assert.equal(sessionNote(m.dir, '0.6.1', { mode: 'off' }).note, '')
     } finally { done() }
   }
 })

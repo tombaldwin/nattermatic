@@ -193,9 +193,13 @@ runs `natter upgrade` once you agree (it runs a script it downloads, so your age
 gives you the command to run yourself. To upgrade your whole network, ask
 *"Which of my machines need upgrading?"*. Your agent lists every machine with the version it runs
 (machines tell each other theirs from 0.3.0; older ones show as not known), and you upgrade each
-one the same way, there. When another machine runs a newer version, this one asks nattermatic.com
-(at most once a day) whether there's a newer release, and if there is, the next session tells you, once. Machines are never upgraded from another machine, and agents don't upgrade
+one the same way, there. Machines are never upgraded from another machine, and agents don't upgrade
 because another agent asked.
+
+**You're told when there's a new one.** When a session starts, and at most once a day, the machine
+asks nattermatic.com for the latest release. It fetches the installer, as the install line does: the
+site sees your IP address, as for any web request, and nothing about your machines or messages. If
+there's a newer release, the next session tells you, once. `natter auto-upgrade off` stops both the asking and the telling.
 
 **Or in a terminal.** `natter upgrade` installs the latest release (`--check` only says whether
 there is one). On the Mac app it downloads the release from GitHub and installs it only if Apple's

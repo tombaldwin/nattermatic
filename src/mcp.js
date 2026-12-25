@@ -162,11 +162,8 @@ export async function runAdapter(cfg, { name, poll = false, channel } = {}) {
   })()
   const greeted = await Promise.race([helloP.then(() => true), sleep(8000).then(() => false)])
   // a newer release than this machine runs, which nattermatic.com confirms: the first session after
-  // that says so (sessionNote). Asked once the node has answered (asked sooner, a node not running yet
-  // would be started twice), with a short wait
-  // (only the status is waited for: the note marks the release told, so it's made only if it's used)
-  const st = greeted ? await Promise.race([local.req('GET', '/local/status').catch(() => null), sleep(1500).then(() => null)]) : null
-  const behind = st ? sessionNote(cfg.dir, VERSION, st).note : ''
+  // that says so (sessionNote, which asks at most once a day and isn't waited for)
+  const behind = greeted ? sessionNote(cfg.dir, VERSION).note : ''
 
   // the name can change if the session reconnects and its name is taken: the tools report the current one
   const instructions = poll

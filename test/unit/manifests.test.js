@@ -56,5 +56,5 @@ test('the installer and the skill install this release, and nothing unpinned', (
     assert.doesNotMatch(text.replaceAll(line, ''), /nattermatic\/v\d+\.\d+\.\d+\/install\.sh/, `${name} names no other release`)
     assert.doesNotMatch(text, /nattermatic\.com\/install\.sh|tombaldwin\/nattermatic\/(main|HEAD)\//, `${name} runs no installer that can change after review`)
   }
-  assert.equal(/published with, (\S+?)\. /.exec(skill)?.[1], pkg.version, 'the release SKILL.md says it upgrades to')
+  assert.equal(/published with, (\S+?)\. /.exec(skill)?.[1], pkg.version, 'the release SKILL.md says its install line installs')
 })

@@ -51,6 +51,8 @@ function home(n, conf = {}, roster = n === 'd' ? OTHER_NET : NET) {
     host: `${n}.test`, port: NODES[n], discovery: false, routes, autoAliases: false,
     peers: ['a', 'b', 'c'].filter(x => x !== n).map(x => `${x}.test`), ...conf,
   }))
+  // as if nattermatic.com had been asked today: the tests' sessions don't ask it
+  fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({ asked_at: Date.now() }))
   fs.writeFileSync(path.join(dir, 'node.key'), IDS[n].key, { mode: 0o600 })
   fs.writeFileSync(path.join(dir, 'node.crt'), IDS[n].cert)
   fs.writeFileSync(path.join(dir, 'roster.json'), JSON.stringify({ net: roster.net, records: roster.records }))

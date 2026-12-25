@@ -124,12 +124,13 @@ your agreement, or themselves (natter auto-upgrade).
   },
   {
     name: 'auto-upgrade', args: '[off | notify | on]', summary: 'choose whether this machine upgrades itself',
-    help: `  notify  sessions are told when a newer release is out (the default)
+    help: `  notify  sessions are told, once, when a newer release is out (the default). To know, this
+          machine asks nattermatic.com for the latest, at most once a day, when a session starts
   on      this machine upgrades itself (the Mac app): to a release that has been the latest,
           unchanged, for 24 hours, at night (02:00-05:00), never across a protocol change. Sooner
           when a machine that joined the network before this one runs it already: then at once,
           if no session is connected
-  off     not even told
+  off     not even told: nattermatic.com isn't asked
 Turning it on needs a terminal: run it yourself, not through an agent. Other machines can't change
 it, and can never say what is installed: that's checked here, against Apple's signature.`,
   },

@@ -64,14 +64,16 @@ export async function upgrade({ version, check = false, force = false, print = c
 }
 
 // The latest release, as nattermatic.com's installer last said, and the one sessions were last told
-// of: in latest.json in the node's folder. Asked for at most once a day, and only when another
-// machine says it runs something newer, or when someone runs natter upgrade.
+// of: in latest.json in the node's folder. Sessions ask for it at most once a day (asked_at, noted
+// before asking: sessions start in bursts, and a machine that's offline shouldn't ask at each one);
+// natter upgrade always does.
 const DAY = 86400_000
 /**
- * What's noted about releases: the latest (and when it was asked for), the one sessions were told of,
+ * What's noted about releases: the latest (and when nattermatic.com or GitHub said so), when a session
+ * last asked, the one sessions were told of,
  * and, for upgrades of the app (appupgrade.js), the highest release seen as the latest, when this one
  * was first seen, one that was undone, and the last upgrade's result.
- * @typedef {{ release?: string, checked_at?: number, told?: string, highest?: string, failed?: string, by_hand?: string, auto_at?: number,
+ * @typedef {{ release?: string, checked_at?: number, asked_at?: number, told?: string, highest?: string, failed?: string, by_hand?: string, auto_at?: number,
  *   seen?: import('./appupgrade.js').Seen, last?: { at: number, from: string, to: string, result: 'upgraded' | 'undone', why?: string, told?: boolean } }} Latest
  */
 /** @param {string} dir @returns {Latest} */
@@ -96,30 +98,17 @@ export function writeLatest(dir, v) {
 export function saveLatest(dir, release, at = Date.now()) { writeLatest(dir, { ...readLatest(dir), release, checked_at: at }) }
 
 /**
- * The newest version another member says it runs, if newer than this machine's, or null. Only a
- * reason to ask nattermatic.com: a peer's word is not a release (it may be a build not released yet,
- * or not say true).
- * @param {string} version this machine's @param {any} status the node's /local/status
- */
-export function peerNewer(version, status) {
-  // the others' (this machine's own entry is its node's, which may be newer than this session's program)
-  const versions = (status?.members || []).filter((/** @type {any} */ m) => !m?.self).map((/** @type {any} */ m) => m?.version).filter((/** @type {unknown} */ v) => typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v))
-  const newest = versions.reduce((/** @type {string} */ a, /** @type {string} */ v) => cmpVersion(v, a) > 0 ? v : a, version)
-  return cmpVersion(newest, version) > 0 ? newest : null
-}
-
-/**
  * What a session is told when it starts, if nattermatic.com has a newer release than this machine
- * runs and no session here has been told of it yet; '' if not. When another member says it runs
- * something newer and the latest release wasn't checked in the last day, checks it meanwhile (for the
- * next session: this one isn't kept waiting). Nothing when natter auto-upgrade is off, except that an
+ * runs and no session here has been told of it yet; '' if not. When nattermatic.com wasn't asked in
+ * the last day, asks it meanwhile (for the next session: this one isn't kept waiting), whatever other
+ * machines run: one on its own hears of releases too. Nothing when natter auto-upgrade is off, except that an
  * upgrade was undone (said once); nor on a machine following a channel other than stable, whose
  * builds aren't releases.
- * @param {string} dir @param {string} version @param {any} status the node's /local/status
+ * @param {string} dir @param {string} version
  * @param {{ now?: number, fetch?: () => Promise<string>, mode?: string, channel?: string }} [o]
  * @returns {{ note: string, checking: Promise<void> | null }}
  */
-export function sessionNote(dir, version, status, { now = Date.now(), fetch = () => fetchInstaller(15), mode = autoUpgradeMode(), channel = machineChannel() } = {}) {
+export function sessionNote(dir, version, { now = Date.now(), fetch = () => fetchInstaller(15), mode = autoUpgradeMode(), channel = machineChannel() } = {}) {
   const l = readLatest(dir)
   // an upgrade that was undone: said once, whatever the setting
   if (l.last?.result === 'undone' && !l.last.told) {
@@ -127,7 +116,9 @@ export function sessionNote(dir, version, status, { now = Date.now(), fetch = ()
     return { note: ` nattermatic tried to upgrade this machine to ${l.last.to}, and put ${l.last.from} back: the new node ${l.last.why ?? 'didn\'t stay up'}. Tell your user (natter doctor and ~/.nattermatic/upgrade.log say more).`, checking: null }
   }
   if (mode === 'off' || channel !== 'stable') return { note: '', checking: null }
-  const checking = peerNewer(version, status) && !(now - Number(l.checked_at || 0) < DAY)
+  const due = !(now - Math.max(Number(l.checked_at) || 0, Number(l.asked_at) || 0) < DAY)
+  if (due) writeLatest(dir, { ...l, asked_at: now })
+  const checking = due
     ? fetch().then(script => { const r = releaseOf(script); if (r && script.startsWith('#!')) saveLatest(dir, r, now) }, () => {})
     : null
   const release = typeof l.release === 'string' && /^\d+\.\d+\.\d+$/.test(l.release) ? l.release : null

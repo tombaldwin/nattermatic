@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A machine on its own is told of new releases.** It used to ask nattermatic.com for the latest
+  only when another of your machines ran something newer, so a single machine, or a network all on
+  the same old version, never heard of one, security fixes included. Now, unless `natter
+  auto-upgrade` is off, every machine asks when a session starts, at most once a day, and the next
+  session tells you, once. The request fetches the installer: the site sees your IP address, as for
+  any web request, and nothing about your network. `natter auto-upgrade off` stops it.
+- **The Claude Code plugin's skill upgrades with `natter upgrade`**, as the README says, rather than
+  the install line, so on the Mac app the old version is put back if the new one doesn't stay up.
+  The install line, still pinned to one release, is for first installs and versions before 0.5.0.
+
 ## 0.7.5 — 2026-12-23
 
 - **`natter watch`'s dark theme matches nattermatic.com's**, and some small text is easier to read in
